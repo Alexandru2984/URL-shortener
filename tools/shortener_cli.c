@@ -15,13 +15,17 @@ static void print_usage(const char *prog) {
             "  %s shorten <url> [--slug <slug>] [--title <title>] [--tag <tags>]\n"
             "                   [--mobile <mobile_url>] [--alt-url <url> --alt-weight <1-99>]\n"
             "                   [--geo-country <CC> --geo-url <url>] [--code <301|302|307|308>]\n"
+            "                   [--time-start <0-23> --time-end <0-23> --time-url <url>]\n"
             "                   [--interstitial] [--ttl <hours>] [--max-clicks <n>] [--key <token>]\n"
             "  %s inspect <slug>\n"
             "  %s stats <slug>\n"
             "  %s export-csv <slug> [output.csv]\n"
             "  %s bio <tag>\n"
+            "  %s vcard <tag> [output.vcf]\n"
             "  %s qr <slug> [output.svg]\n"
+            "  %s og <slug> [output.svg]\n"
             "  %s badge <slug> [output.svg]\n"
+            "  %s trends\n"
             "  %s blacklist [--key <admin_key>]\n"
             "  %s blacklist-add <pattern> [reason] [--key <admin_key>]\n"
             "  %s blacklist-del <pattern> [--key <admin_key>]\n"
@@ -32,7 +36,7 @@ static void print_usage(const char *prog) {
             "  SHORTENER_HOST     Target host (default: 127.0.0.1)\n"
             "  SHORTENER_PORT     Target port (default: 8086)\n"
             "  SHORTENER_API_KEY  API Key or Scoped Creator Token (csh_...)\n",
-            prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
+            prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 static int http_request(const char *host, const char *port, const char *method,
@@ -159,7 +163,26 @@ int main(int argc, char **argv) {
         return status == 200 ? 0 : 1;
     }
 
-    if (strcmp(cmd, "qr") == 0 || strcmp(cmd, "badge") == 0) {
+    if (strcmp(cmd, "trends") == 0) {
+        if (http_request(host, port, "GET", "/api/trends", NULL, NULL, resp, sizeof(resp), &status) != 0) {
+            fprintf(stderr, "Error: could not connect to %s:%s\n", host, port);
+            return 1;
+        }
+        cJSON *parsed = cJSON_Parse(extract_body(resp));
+        if (parsed) {
+            char *pretty = cJSON_Print(parsed);
+            if (pretty) {
+                puts(pretty);
+                free(pretty);
+            }
+            cJSON_Delete(parsed);
+        } else {
+            puts(extract_body(resp));
+        }
+        return status == 200 ? 0 : 1;
+    }
+
+    if (strcmp(cmd, "qr") == 0 || strcmp(cmd, "badge") == 0 || strcmp(cmd, "og") == 0) {
         if (argc < 3) {
             fprintf(stderr, "Error: missing <slug>\n");
             return 1;
@@ -182,6 +205,33 @@ int main(int argc, char **argv) {
             printf("Saved SVG to %s\n", argv[3]);
         } else {
             puts(svg);
+        }
+        return 0;
+    }
+
+    if (strcmp(cmd, "vcard") == 0) {
+        if (argc < 3) {
+            fprintf(stderr, "Error: missing <tag>\n");
+            return 1;
+        }
+        char path[256];
+        snprintf(path, sizeof(path), "/bio/%s.vcf", argv[2]);
+        if (http_request(host, port, "GET", path, NULL, NULL, resp, sizeof(resp), &status) != 0 || status != 200) {
+            fprintf(stderr, "Error: failed to fetch vCard (HTTP %d)\n", status);
+            return 1;
+        }
+        const char *vcf = extract_body(resp);
+        if (argc >= 4) {
+            FILE *fp = fopen(argv[3], "wb");
+            if (!fp) {
+                perror("fopen");
+                return 1;
+            }
+            fputs(vcf, fp);
+            fclose(fp);
+            printf("Saved vCard to %s\n", argv[3]);
+        } else {
+            puts(vcf);
         }
         return 0;
     }
@@ -329,6 +379,9 @@ int main(int argc, char **argv) {
         const char *alt_url = NULL;
         const char *geo_country = NULL;
         const char *geo_url = NULL;
+        const char *time_url = NULL;
+        int time_start = -1;
+        int time_end = -1;
         int alt_weight = 0;
         int redirect_code = 302;
         int interstitial = 0;
@@ -344,6 +397,9 @@ int main(int argc, char **argv) {
             else if (strcmp(argv[i], "--alt-weight") == 0 && i + 1 < argc) alt_weight = atoi(argv[++i]);
             else if (strcmp(argv[i], "--geo-country") == 0 && i + 1 < argc) geo_country = argv[++i];
             else if (strcmp(argv[i], "--geo-url") == 0 && i + 1 < argc) geo_url = argv[++i];
+            else if (strcmp(argv[i], "--time-start") == 0 && i + 1 < argc) time_start = atoi(argv[++i]);
+            else if (strcmp(argv[i], "--time-end") == 0 && i + 1 < argc) time_end = atoi(argv[++i]);
+            else if (strcmp(argv[i], "--time-url") == 0 && i + 1 < argc) time_url = argv[++i];
             else if (strcmp(argv[i], "--code") == 0 && i + 1 < argc) redirect_code = atoi(argv[++i]);
             else if (strcmp(argv[i], "--interstitial") == 0) interstitial = 1;
             else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) ttl_hours = atoi(argv[++i]);
@@ -369,6 +425,11 @@ int main(int argc, char **argv) {
         if (geo_country && geo_url) {
             cJSON_AddStringToObject(payload, "geo_country", geo_country);
             cJSON_AddStringToObject(payload, "geo_url", geo_url);
+        }
+        if (time_url && time_start >= 0 && time_end >= 0) {
+            cJSON_AddStringToObject(payload, "time_url", time_url);
+            cJSON_AddNumberToObject(payload, "time_start_hour", time_start);
+            cJSON_AddNumberToObject(payload, "time_end_hour", time_end);
         }
         if (redirect_code != 302) cJSON_AddNumberToObject(payload, "redirect_code", redirect_code);
         if (interstitial) cJSON_AddBoolToObject(payload, "interstitial", 1);

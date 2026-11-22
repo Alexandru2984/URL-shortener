@@ -202,12 +202,10 @@ static int is_valid_hex_color(const char *color) {
     return 1;
 }
 
-char *qr_generate_svg_themed(const char *text, int border_modules,
-                             const char *fg_hex, const char *bg_hex) {
-    if (!text || !text[0]) return NULL;
-    if (border_modules < 1 || border_modules > 16) border_modules = 4;
-    const char *safe_fg = is_valid_hex_color(fg_hex) ? fg_hex : "#0f172a";
-    const char *safe_bg = is_valid_hex_color(bg_hex) ? bg_hex : "#ffffff";
+static int qr_encode_matrix(const char *text,
+                            uint8_t best_modules[QR_MAX_SIZE][QR_MAX_SIZE],
+                            int *size_out) {
+    if (!text || !text[0] || !best_modules || !size_out) return -1;
 
     size_t text_len = strlen(text);
     const struct qr_version_spec *spec = NULL;
@@ -219,7 +217,7 @@ char *qr_generate_svg_themed(const char *text, int border_modules,
             break;
         }
     }
-    if (!spec) return NULL;
+    if (!spec) return -1;
 
     uint8_t data_codewords[QR_MAX_CODEWORDS];
     memset(data_codewords, 0, sizeof(data_codewords));
@@ -312,8 +310,7 @@ char *qr_generate_svg_themed(const char *text, int border_modules,
 
     // Choose best mask out of 0..7
     int best_penalty = 0x7fffffff;
-    uint8_t best_modules[QR_MAX_SIZE][QR_MAX_SIZE];
-    memset(best_modules, 0, sizeof(best_modules));
+    memset(best_modules, 0, QR_MAX_SIZE * QR_MAX_SIZE);
 
     for (int mask = 0; mask < 8; mask++) {
         uint8_t candidate[QR_MAX_SIZE][QR_MAX_SIZE];
@@ -329,9 +326,24 @@ char *qr_generate_svg_themed(const char *text, int border_modules,
         int penalty = compute_penalty(candidate, size);
         if (penalty < best_penalty) {
             best_penalty = penalty;
-            memcpy(best_modules, candidate, sizeof(best_modules));
+            memcpy(best_modules, candidate, sizeof(candidate));
         }
     }
+
+    *size_out = size;
+    return 0;
+}
+
+char *qr_generate_svg_themed(const char *text, int border_modules,
+                             const char *fg_hex, const char *bg_hex) {
+    if (!text || !text[0]) return NULL;
+    if (border_modules < 1 || border_modules > 16) border_modules = 4;
+    const char *safe_fg = is_valid_hex_color(fg_hex) ? fg_hex : "#0f172a";
+    const char *safe_bg = is_valid_hex_color(bg_hex) ? bg_hex : "#ffffff";
+
+    uint8_t best_modules[QR_MAX_SIZE][QR_MAX_SIZE];
+    int size = 0;
+    if (qr_encode_matrix(text, best_modules, &size) != 0) return NULL;
 
     // Render SVG string
     int view_size = size + border_modules * 2;
@@ -375,4 +387,136 @@ char *qr_generate_svg_themed(const char *text, int border_modules,
 
 char *qr_generate_svg(const char *text, int border_modules) {
     return qr_generate_svg_themed(text, border_modules, "#0f172a", "#ffffff");
+}
+
+static void svg_escape_trunc(const char *input, size_t max_chars,
+                             char *output, size_t output_len) {
+    if (!output || output_len == 0) return;
+    output[0] = '\0';
+    if (!input) return;
+
+    size_t out_pos = 0;
+    size_t chars_seen = 0;
+    for (size_t i = 0; input[i] != '\0'; i++) {
+        if (chars_seen >= max_chars) {
+            if (out_pos + 4U < output_len) {
+                memcpy(output + out_pos, "...", 3U);
+                out_pos += 3U;
+            }
+            break;
+        }
+        unsigned char c = (unsigned char)input[i];
+        if (c < 0x20U || c == 0x7fU) continue;
+        const char *rep = NULL;
+        if (c == '&') rep = "&amp;";
+        else if (c == '<') rep = "&lt;";
+        else if (c == '>') rep = "&gt;";
+        else if (c == '"') rep = "&quot;";
+        else if (c == '\'') rep = "&#39;";
+
+        if (rep) {
+            size_t rlen = strlen(rep);
+            if (out_pos + rlen + 4U >= output_len) break;
+            memcpy(output + out_pos, rep, rlen);
+            out_pos += rlen;
+        } else {
+            if (out_pos + 5U >= output_len) break;
+            output[out_pos++] = (char)c;
+        }
+        chars_seen++;
+    }
+    output[out_pos] = '\0';
+}
+
+char *qr_generate_og_card_svg(const char *short_url, const char *slug_label,
+                              const char *title_label, const char *domain_label,
+                              const char *status_label, int total_visits) {
+    if (!short_url || !short_url[0]) return NULL;
+
+    uint8_t best_modules[QR_MAX_SIZE][QR_MAX_SIZE];
+    int size = 0;
+    if (qr_encode_matrix(short_url, best_modules, &size) != 0) return NULL;
+
+    char safe_slug[96], safe_title[160], safe_domain[160], safe_status[64], safe_short[192];
+    svg_escape_trunc(slug_label && slug_label[0] ? slug_label : "link", 28U, safe_slug, sizeof(safe_slug));
+    svg_escape_trunc(title_label && title_label[0] ? title_label : safe_slug, 32U, safe_title, sizeof(safe_title));
+    svg_escape_trunc(domain_label && domain_label[0] ? domain_label : "verified destination", 34U, safe_domain, sizeof(safe_domain));
+    svg_escape_trunc(status_label && status_label[0] ? status_label : "ACTIVE", 16U, safe_status, sizeof(safe_status));
+    svg_escape_trunc(short_url, 38U, safe_short, sizeof(safe_short));
+    if (total_visits < 0) total_visits = 0;
+
+    int border = 2;
+    int view_size = size + border * 2;
+    size_t max_svg_len = 4096U + (size_t)(size * size * 20);
+    char *svg = malloc(max_svg_len);
+    if (!svg) return NULL;
+
+    int offset = snprintf(
+        svg, max_svg_len,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1200\" height=\"630\" viewBox=\"0 0 1200 630\" "
+        "role=\"img\" aria-label=\"%s - c.micutu.com Social Card\">"
+        "<defs>"
+        "<linearGradient id=\"bg\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">"
+        "<stop offset=\"0%%\" stop-color=\"#0b1120\"/>"
+        "<stop offset=\"55%%\" stop-color=\"#13233f\"/>"
+        "<stop offset=\"100%%\" stop-color=\"#0f172a\"/>"
+        "</linearGradient>"
+        "<linearGradient id=\"acc\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\">"
+        "<stop offset=\"0%%\" stop-color=\"#3b82f6\"/>"
+        "<stop offset=\"100%%\" stop-color=\"#06b6d4\"/>"
+        "</linearGradient>"
+        "</defs>"
+        "<rect width=\"1200\" height=\"630\" fill=\"url(#bg)\"/>"
+        "<rect x=\"36\" y=\"36\" width=\"1128\" height=\"558\" rx=\"28\" fill=\"#152033\" fill-opacity=\"0.65\" stroke=\"#334155\" stroke-width=\"2\"/>"
+        "<rect x=\"36\" y=\"36\" width=\"1128\" height=\"8\" rx=\"4\" fill=\"url(#acc)\"/>"
+        "<g font-family=\"system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,sans-serif\">"
+        "<rect x=\"84\" y=\"92\" width=\"250\" height=\"40\" rx=\"20\" fill=\"#1e293b\" stroke=\"#38bdf8\" stroke-width=\"1.5\"/>"
+        "<text x=\"209\" y=\"118\" fill=\"#38bdf8\" font-size=\"17\" font-weight=\"bold\" text-anchor=\"middle\">c.micutu.com &#8226; C17</text>"
+        "<rect x=\"350\" y=\"92\" width=\"140\" height=\"40\" rx=\"20\" fill=\"#064e3b\" stroke=\"#10b981\" stroke-width=\"1.5\"/>"
+        "<text x=\"420\" y=\"118\" fill=\"#34d399\" font-size=\"16\" font-weight=\"bold\" text-anchor=\"middle\">%s</text>"
+        "<text x=\"84\" y=\"230\" fill=\"#f8fafc\" font-size=\"48\" font-weight=\"bold\">%s</text>"
+        "<text x=\"84\" y=\"305\" fill=\"#38bdf8\" font-size=\"30\" font-family=\"ui-monospace,SFMono-Regular,Menlo,Consolas,monospace\">%s</text>"
+        "<rect x=\"84\" y=\"380\" width=\"680\" height=\"64\" rx=\"14\" fill=\"#0f172a\" stroke=\"#1e293b\" stroke-width=\"1.5\"/>"
+        "<text x=\"112\" y=\"420\" fill=\"#94a3b8\" font-size=\"22\">Target Host: <tspan fill=\"#e2e8f0\" font-weight=\"bold\">%s</tspan></text>"
+        "<rect x=\"84\" y=\"468\" width=\"240\" height=\"54\" rx=\"14\" fill=\"#0f172a\" stroke=\"#1e293b\" stroke-width=\"1.5\"/>"
+        "<text x=\"112\" y=\"503\" fill=\"#94a3b8\" font-size=\"21\">Visits: <tspan fill=\"#38bdf8\" font-weight=\"bold\">%d</tspan></text>"
+        "<rect x=\"344\" y=\"468\" width=\"420\" height=\"54\" rx=\"14\" fill=\"#0f172a\" stroke=\"#1e293b\" stroke-width=\"1.5\"/>"
+        "<text x=\"372\" y=\"503\" fill=\"#94a3b8\" font-size=\"20\">Slug: <tspan fill=\"#e2e8f0\" font-family=\"ui-monospace,monospace\">/%s</tspan></text>"
+        "</g>"
+        "<rect x=\"820\" y=\"96\" width=\"300\" height=\"340\" rx=\"22\" fill=\"#0f172a\" stroke=\"#334155\" stroke-width=\"2\"/>"
+        "<svg x=\"840\" y=\"116\" width=\"260\" height=\"260\" viewBox=\"0 0 %d %d\" shape-rendering=\"crispEdges\">"
+        "<rect width=\"100%%\" height=\"100%%\" rx=\"2\" fill=\"#ffffff\"/>"
+        "<path fill=\"#0f172a\" d=\"",
+        safe_title, safe_status, safe_title, safe_short, safe_domain,
+        total_visits, safe_slug, view_size, view_size);
+    if (offset < 0 || (size_t)offset >= max_svg_len) {
+        free(svg);
+        return NULL;
+    }
+
+    size_t pos = (size_t)offset;
+    for (int y = 0; y < size; y++) {
+        for (int x = 0; x < size; x++) {
+            if (!best_modules[y][x]) continue;
+            int written = snprintf(svg + pos, max_svg_len - pos,
+                                   "M%d,%dh1v1h-1z", x + border, y + border);
+            if (written < 0 || pos + (size_t)written + 256U >= max_svg_len) {
+                free(svg);
+                return NULL;
+            }
+            pos += (size_t)written;
+        }
+    }
+
+    int tail = snprintf(
+        svg + pos, max_svg_len - pos,
+        "\"/></svg>"
+        "<text x=\"970\" y=\"410\" fill=\"#94a3b8\" font-family=\"system-ui,sans-serif\" font-size=\"18\" text-anchor=\"middle\">Scan QR to open link</text>"
+        "<text x=\"970\" y=\"510\" fill=\"#64748b\" font-family=\"ui-monospace,monospace\" font-size=\"16\" text-anchor=\"middle\">ISO/IEC 18004 &#8226; Pure C17</text>"
+        "</svg>");
+    if (tail < 0 || pos + (size_t)tail >= max_svg_len) {
+        free(svg);
+        return NULL;
+    }
+    return svg;
 }

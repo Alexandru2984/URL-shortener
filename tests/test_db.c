@@ -113,22 +113,41 @@ int main(void) {
     CHECK(total == 2 && unique == 1);
 
     // Test 1-click self-destruct link (max_clicks = 1) and scheduled link
-    struct link_options burn_opts = { 0, 1, 0, NULL, "One-time secret", "burn,security", NULL, NULL, NULL, 0, 302, NULL, NULL, 0, 1 };
+    struct link_options burn_opts = {
+        .max_clicks = 1,
+        .title = "One-time secret",
+        .tags = "burn,security",
+        .redirect_code = 302,
+        .forward_query = 1
+    };
     CHECK(insert_link_ex("burn-once", "https://example.test/secret-doc", &burn_opts) == 0);
     CHECK(get_link("burn-once", target, sizeof(target), &requires_password) == 0);
     CHECK(record_visit_geo("burn-once", "203.0.113.5", "desktop", "direct", "RO") == 0);
     CHECK(get_link("burn-once", target, sizeof(target), &requires_password) == -3);
 
-    struct link_options sched_opts = { 0, 0, 24, NULL, "Future launch", "launch", NULL, NULL, NULL, 0, 302, NULL, NULL, 0, 1 };
+    struct link_options sched_opts = {
+        .activates_in_hours = 24,
+        .title = "Future launch",
+        .tags = "launch",
+        .redirect_code = 302,
+        .forward_query = 1
+    };
     CHECK(insert_link_ex("future-link", "https://example.test/launch", &sched_opts) == 0);
     CHECK(get_link("future-link", target, sizeof(target), &requires_password) == -5);
 
     // Test smart device routing (mobile_url), A/B split testing, Geo-routing, custom redirect_code & idempotency key lookup
     struct link_options smart_opts = {
-        0, 0, 0, NULL, "Smart App Link", "launch,mobile",
-        "https://m.example.test/app", "idem-key-2026-001",
-        "https://example.test/variant-b", 50, 308,
-        "RO", "https://ro.example.test/oferta", 1, 1
+        .title = "Smart App Link",
+        .tags = "launch,mobile",
+        .mobile_url = "https://m.example.test/app",
+        .idempotency_key = "idem-key-2026-001",
+        .alt_url = "https://example.test/variant-b",
+        .alt_weight = 50,
+        .redirect_code = 308,
+        .geo_country = "RO",
+        .geo_url = "https://ro.example.test/oferta",
+        .interstitial = 1,
+        .forward_query = 1
     };
     CHECK(insert_link_ex("smart-app", "https://example.test/desktop", &smart_opts) == 0);
     char idem_slug[64];
@@ -145,6 +164,21 @@ int main(void) {
           strcmp(target, "https://example.test/variant-b") == 0);
     CHECK(get_link_for_device("smart-app", "mobile", target, sizeof(target), &requires_password) == 0);
     CHECK(strcmp(target, "https://m.example.test/app") == 0);
+
+    // Test Time-Window (UTC hour dayparting) routing metadata & resolution
+    struct link_options daypart_opts = {
+        .title = "Daypart Link",
+        .tags = "launch",
+        .redirect_code = 302,
+        .forward_query = 1,
+        .time_start_hour = 9,
+        .time_end_hour = 17,
+        .time_url = "https://example.test/business-hours"
+    };
+    CHECK(insert_link_ex("daypart-link", "https://example.test/after-hours", &daypart_opts) == 0);
+    CHECK(get_link("daypart-link", target, sizeof(target), &requires_password) == 0);
+    CHECK(strcmp(target, "https://example.test/business-hours") == 0 ||
+          strcmp(target, "https://example.test/after-hours") == 0);
 
     // Interstitial safety preview flag & per-link analytics CSV export
     CHECK(is_interstitial_link("smart-app") == 1);
@@ -289,6 +323,23 @@ int main(void) {
     CHECK(is_domain_blacklisted("https://malicious.test/login") == 0);
 
     CHECK(is_forward_query_link("burn-once") == 1);
+
+    char *vcard = get_bio_vcard("launch", "https://c.micutu.com");
+    CHECK(vcard != NULL);
+    if (vcard) {
+        CHECK(strstr(vcard, "BEGIN:VCARD") != NULL);
+        CHECK(strstr(vcard, "FN:@launch") != NULL);
+        CHECK(strstr(vcard, "END:VCARD") != NULL);
+        free(vcard);
+    }
+
+    char *trends = get_public_trends_json();
+    CHECK(trends != NULL);
+    if (trends) {
+        CHECK(strstr(trends, "\"active_public_links\"") != NULL);
+        CHECK(strstr(trends, "\"total_redirects\"") != NULL);
+        free(trends);
+    }
 
     CHECK(delete_link("new-link") == 0);
     CHECK(get_link("new-link", target, sizeof(target), &requires_password) == -1);

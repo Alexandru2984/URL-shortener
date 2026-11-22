@@ -245,8 +245,8 @@ static int check_create_permission(struct MHD_Connection *connection,
 static int is_reserved_slug(const char *slug) {
     static const char *const reserved[] = {
         "admin", "api", "assets", "badge", "bio", "docs", "favicon.ico", "favicon.svg",
-        "health", "inspect", "manifest.json", "metrics", "openapi.json", "p", "qr",
-        "robots.txt", "shorten", "sitemap.xml", "stats", "unlock"
+        "health", "inspect", "manifest.json", "metrics", "og", "openapi.json", "p", "qr",
+        "robots.txt", "shorten", "sitemap.xml", "stats", "trends", "unlock"
     };
 
     for (size_t i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++) {
@@ -554,6 +554,22 @@ static int handle_shorten(struct MHD_Connection *connection, const char *client_
     }
     if (opts.geo_url && is_domain_blacklisted(opts.geo_url)) {
         return send_error(connection, MHD_HTTP_BAD_REQUEST, "Geo-targeted domain is blocked by security blacklist");
+    }
+    if (get_optional_int_range(json, "time_start_hour", -1, 23, -1, &opts.time_start_hour) != 0 ||
+        get_optional_int_range(json, "time_end_hour", -1, 23, -1, &opts.time_end_hour) != 0) {
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, "time_start_hour and time_end_hour must be UTC hours between 0 and 23");
+    }
+    if (get_optional_string(json, "time_url", MAX_URL_LEN, &opts.time_url) != 0 ||
+        (opts.time_url && !is_safe_redirect_url(opts.time_url, g_base_url, MAX_URL_LEN))) {
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, "time_url must be a valid public HTTP or HTTPS URL");
+    }
+    if (opts.time_url && opts.time_url[0]) {
+        if (opts.time_start_hour < 0 || opts.time_end_hour < 0 || opts.time_start_hour == opts.time_end_hour) {
+            return send_error(connection, MHD_HTTP_BAD_REQUEST, "time_start_hour and time_end_hour must be distinct UTC hours (0-23) when time_url is set");
+        }
+        if (is_domain_blacklisted(opts.time_url)) {
+            return send_error(connection, MHD_HTTP_BAD_REQUEST, "Time-window destination domain is blocked by security blacklist");
+        }
     }
     const cJSON *inter_item = cJSON_GetObjectItemCaseSensitive(json, "interstitial");
     opts.interstitial = (inter_item && (cJSON_IsTrue(inter_item) || (cJSON_IsNumber(inter_item) && inter_item->valueint != 0))) ? 1 : 0;
@@ -1055,6 +1071,28 @@ static int handle_social_preview_page(struct MHD_Connection *connection, const c
 
 static int handle_bio_page(struct MHD_Connection *connection, const char *profile,
                            const char *client_ip) {
+    size_t prof_len = strlen(profile);
+    if (prof_len > 4U && strcmp(profile + prof_len - 4U, ".vcf") == 0) {
+        char clean_prof[32];
+        size_t base_len = prof_len - 4U;
+        if (base_len >= sizeof(clean_prof)) {
+            return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid profile handle");
+        }
+        memcpy(clean_prof, profile, base_len);
+        clean_prof[base_len] = '\0';
+        if (!is_valid_slug(clean_prof, 24U)) {
+            return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid profile handle");
+        }
+        if (scoped_rate_limit("read", client_ip, STATS_RATE_LIMIT) != 0) {
+            return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
+        }
+        char *vcf = get_bio_vcard(clean_prof, g_base_url);
+        if (!vcf) return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "Could not generate vCard");
+        char disp[96];
+        snprintf(disp, sizeof(disp), "attachment; filename=\"%s.vcf\"", clean_prof);
+        return send_dynamic_buffer(connection, MHD_HTTP_OK, vcf, "text/vcard; charset=utf-8", disp);
+    }
+
     if (!is_valid_slug(profile, 24U)) {
         return send_error_page(connection, MHD_HTTP_BAD_REQUEST, "Bad Request", "Invalid profile handle.");
     }
@@ -1109,8 +1147,69 @@ static int handle_bio_page(struct MHD_Connection *connection, const char *profil
     }
 
     cJSON_Delete(root);
+    if (pos + 256U < cap) {
+        int n = snprintf(html + pos, cap - pos,
+                         "<div class=\"actions\"><a class=\"btn btn-sm\" href=\"/bio/%s.vcf\">Save Contact Card (.vcf)</a>"
+                         "<a class=\"btn btn-sm\" href=\"/api/bio/%s\" target=\"_blank\">Bio JSON</a></div>\n",
+                         profile, profile);
+        if (n > 0) pos += (size_t)n;
+    }
     snprintf(html + pos, cap - pos, "%s", BIO_HTML_FOOTER);
     return send_html_dynamic(connection, MHD_HTTP_OK, html);
+}
+
+static int handle_og_card_request(struct MHD_Connection *connection, const char *raw_slug,
+                                  const char *client_ip) {
+    char slug[MAX_SLUG_LEN];
+    size_t raw_len = strnlen(raw_slug, MAX_SLUG_LEN + 8U);
+    if (raw_len == 0 || raw_len >= MAX_SLUG_LEN + 5U) {
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid slug");
+    }
+    if (raw_len > 4U && strcmp(raw_slug + raw_len - 4U, ".svg") == 0) {
+        raw_len -= 4U;
+    }
+    if (raw_len >= sizeof(slug)) {
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid slug");
+    }
+    memcpy(slug, raw_slug, raw_len);
+    slug[raw_len] = '\0';
+
+    if (!is_valid_slug(slug, MAX_SLUG_LENGTH)) {
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid slug");
+    }
+    if (scoped_rate_limit("read", client_ip, STATS_RATE_LIMIT) != 0) {
+        return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
+    }
+
+    char *json_str = get_link_inspect_json(slug);
+    if (!json_str) {
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "Link not found");
+    }
+
+    cJSON *info = cJSON_Parse(json_str);
+    free(json_str);
+    if (!info) return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "Memory error");
+
+    const char *title = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(info, "title"));
+    const char *domain = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(info, "target_domain"));
+    const char *status = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(info, "status"));
+    int has_pwd = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(info, "has_password"));
+    cJSON *visits_item = cJSON_GetObjectItemCaseSensitive(info, "total_visits");
+    int visits = visits_item ? visits_item->valueint : 0;
+
+    char full_url[MAX_FULL_URL_LEN];
+    snprintf(full_url, sizeof(full_url), "%s/%s", g_base_url, slug);
+
+    const char *display_domain = has_pwd ? "Protected (PBKDF2 Lock)" : ((domain && domain[0]) ? domain : "verified destination");
+    const char *display_status = has_pwd ? "LOCKED" : ((status && strcmp(status, "active") == 0) ? "VERIFIED" : "INACTIVE");
+
+    char *svg = qr_generate_og_card_svg(full_url, slug, (title && title[0]) ? title : slug,
+                                        display_domain, display_status, visits);
+    cJSON_Delete(info);
+    if (!svg) {
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "Could not generate OpenGraph SVG card");
+    }
+    return send_dynamic_buffer(connection, MHD_HTTP_OK, svg, "image/svg+xml; charset=utf-8", NULL);
 }
 
 static int handle_qr_request(struct MHD_Connection *connection, const char *raw_slug,
@@ -1330,11 +1429,14 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
                  "    \"/shorten\": { \"post\": { \"summary\": \"Create a short link (supports UTM, A/B, Mobile & Geo routing)\" } },\n"
                  "    \"/api/bulk/shorten\": { \"post\": { \"summary\": \"Batch shorten up to 25 links\" } },\n"
                  "    \"/qr/{slug}.svg\": { \"get\": { \"summary\": \"Generate themed ISO 18004 SVG QR code in pure C\" } },\n"
+                 "    \"/og/{slug}.svg\": { \"get\": { \"summary\": \"Generate 1200x630 Widescreen OpenGraph Social Banner SVG with embedded QR\" } },\n"
                  "    \"/badge/{slug}.svg\": { \"get\": { \"summary\": \"Generate dynamic shields-style SVG analytics badge\" } },\n"
                  "    \"/api/inspect/{slug}\": { \"get\": { \"summary\": \"Inspect link safety, routing policies, and metadata\" } },\n"
                  "    \"/api/stats/{slug}\": { \"get\": { \"summary\": \"Query privacy-preserving link analytics, 24h heatmap, and countries\" } },\n"
                  "    \"/api/stats/{slug}/export.csv\": { \"get\": { \"summary\": \"Export per-link analytics (daily, country, device) as CSV\" } },\n"
                  "    \"/api/bio/{tag}\": { \"get\": { \"summary\": \"Query Link-in-Bio public collection\" } },\n"
+                 "    \"/bio/{tag}.vcf\": { \"get\": { \"summary\": \"Download RFC 2426 vCard 3.0 contact card for Link-in-Bio hub\" } },\n"
+                 "    \"/api/trends\": { \"get\": { \"summary\": \"Query privacy-preserving platform pulse and featured public bio hubs\" } },\n"
                  "    \"/api/admin/links\": { \"get\": { \"summary\": \"Query and filter links\" } },\n"
                  "    \"/api/admin/blacklist\": { \"get\": { \"summary\": \"List blocked domain patterns\" }, \"post\": { \"summary\": \"Add domain pattern to blacklist\" } },\n"
                  "    \"/api/admin/bulk-action\": { \"post\": { \"summary\": \"Batch enable, disable, reset clicks, or delete links\" } },\n"
@@ -1520,6 +1622,17 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
         return ret;
     }
 
+    if (strcmp(url, "/api/trends") == 0) {
+        if (scoped_rate_limit("read", client_ip, STATS_RATE_LIMIT) != 0) {
+            return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
+        }
+        char *json = get_public_trends_json();
+        if (!json) return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "Database error");
+        int ret = send_json_response(connection, MHD_HTTP_OK, json);
+        free(json);
+        return ret;
+    }
+
     if (strncmp(url, "/bio/", 5) == 0) {
         return handle_bio_page(connection, url + 5, client_ip);
     }
@@ -1581,6 +1694,10 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
 
     if (strncmp(url, "/qr/", 4) == 0) {
         return handle_qr_request(connection, url + 4, client_ip);
+    }
+
+    if (strncmp(url, "/og/", 4) == 0) {
+        return handle_og_card_request(connection, url + 4, client_ip);
     }
 
     if (strncmp(url, "/badge/", 7) == 0) {

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 sqlite3 *db = NULL;
@@ -325,6 +326,9 @@ int init_db(const char *db_path, const char *analytics_key) {
         ensure_table_column("links", "geo_url", "TEXT") != 0 ||
         ensure_table_column("links", "interstitial", "INTEGER DEFAULT 0") != 0 ||
         ensure_table_column("links", "forward_query", "INTEGER DEFAULT 1") != 0 ||
+        ensure_table_column("links", "time_start_hour", "INTEGER DEFAULT -1") != 0 ||
+        ensure_table_column("links", "time_end_hour", "INTEGER DEFAULT -1") != 0 ||
+        ensure_table_column("links", "time_url", "TEXT") != 0 ||
         ensure_table_column("links", "clicks_count", "INTEGER DEFAULT 0") != 0 ||
         exec_sql("create visits table", visits_sql) != 0 ||
         ensure_table_column("visits", "device_type", "TEXT DEFAULT 'unknown'") != 0 ||
@@ -373,15 +377,26 @@ int insert_link_ex(const char *slug, const char *url, const struct link_options 
     }
     int interstitial = (opts && opts->interstitial) ? 1 : 0;
     int forward_query = (opts && opts->forward_query == 0) ? 0 : 1;
+    const char *time_url = (opts && opts->time_url && opts->time_url[0]) ? opts->time_url : NULL;
+    int time_start = -1;
+    int time_end = -1;
+    if (time_url && opts->time_start_hour >= 0 && opts->time_start_hour <= 23 &&
+        opts->time_end_hour >= 0 && opts->time_end_hour <= 23 &&
+        opts->time_start_hour != opts->time_end_hour) {
+        time_start = opts->time_start_hour;
+        time_end = opts->time_end_hour;
+    } else {
+        time_url = NULL;
+    }
 
     if (ttl_hours < 0 || max_clicks < 0 || activates_in_hours < 0) return -1;
 
     static const char sql[] =
-        "INSERT INTO links (slug, url, expires_at, activates_at, password, max_clicks, title, tags, mobile_url, idempotency_key, alt_url, alt_weight, redirect_code, geo_country, geo_url, interstitial, forward_query, is_active, clicks_count) "
+        "INSERT INTO links (slug, url, expires_at, activates_at, password, max_clicks, title, tags, mobile_url, idempotency_key, alt_url, alt_weight, redirect_code, geo_country, geo_url, interstitial, forward_query, time_start_hour, time_end_hour, time_url, is_active, clicks_count) "
         "VALUES (?, ?, "
         "CASE WHEN ? > 0 THEN datetime('now', '+' || ? || ' hours') ELSE NULL END, "
         "CASE WHEN ? > 0 THEN datetime('now', '+' || ? || ' hours') ELSE NULL END, "
-        "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0);";
+        "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0);";
 
     sqlite3_stmt *statement = NULL;
     if (sqlite3_prepare_v2(db, sql, -1, &statement, NULL) != SQLITE_OK) return -1;
@@ -426,6 +441,10 @@ int insert_link_ex(const char *slug, const char *url, const struct link_options 
     }
     sqlite3_bind_int(statement, 18, interstitial);
     sqlite3_bind_int(statement, 19, forward_query);
+    sqlite3_bind_int(statement, 20, time_start);
+    sqlite3_bind_int(statement, 21, time_end);
+    if (time_url) sqlite3_bind_text(statement, 22, time_url, -1, SQLITE_TRANSIENT);
+    else sqlite3_bind_null(statement, 22);
 
     int rc = sqlite3_step(statement);
     OPENSSL_cleanse(password_hash, sizeof(password_hash));
@@ -552,7 +571,10 @@ int get_link_for_visitor(const char *slug, const char *device_type,
         "COALESCE(alt_weight, 0), "
         "COALESCE(redirect_code, 302), "
         "geo_country, "
-        "geo_url "
+        "geo_url, "
+        "COALESCE(time_start_hour, -1), "
+        "COALESCE(time_end_hour, -1), "
+        "time_url "
         "FROM links WHERE slug = ?;";
     sqlite3_stmt *statement = NULL;
     if (sqlite3_prepare_v2(db, sql, -1, &statement, NULL) != SQLITE_OK) return -1;
@@ -590,11 +612,24 @@ int get_link_for_visitor(const char *slug, const char *device_type,
                 int alt_weight = sqlite3_column_int(statement, 9);
                 const unsigned char *geo_c = sqlite3_column_text(statement, 11);
                 const unsigned char *geo_u = sqlite3_column_text(statement, 12);
+                int time_start = sqlite3_column_int(statement, 13);
+                int time_end = sqlite3_column_int(statement, 14);
+                const unsigned char *time_u = sqlite3_column_text(statement, 15);
+
+                time_t now_ts = time(NULL);
+                struct tm utc_tm;
+                int utc_hour = -1;
+                if (gmtime_r(&now_ts, &utc_tm) != NULL) {
+                    utc_hour = utc_tm.tm_hour;
+                }
 
                 if (strcmp(clean_country, "XX") != 0 && geo_c && geo_c[0] != '\0' &&
                     geo_u && geo_u[0] != '\0' &&
                     strcasecmp((const char *)geo_c, clean_country) == 0) {
                     result = copy_column_text(statement, 12, url_out, url_out_len);
+                } else if (time_u && time_u[0] != '\0' &&
+                           is_hour_in_time_window(utc_hour, time_start, time_end)) {
+                    result = copy_column_text(statement, 15, url_out, url_out_len);
                 } else if (device_type && strcmp(device_type, "mobile") == 0 && mob && mob[0] != '\0') {
                     result = copy_column_text(statement, 7, url_out, url_out_len);
                 } else if (alt && alt[0] != '\0' && alt_weight > 0 && alt_weight < 100) {
@@ -1093,7 +1128,7 @@ char *get_link_inspect_json(const char *slug) {
         "activates_at IS NOT NULL AND datetime('now') < activates_at, "
         "mobile_url, alt_url, COALESCE(alt_weight, 0), "
         "geo_country, geo_url, COALESCE(redirect_code, 302), COALESCE(interstitial, 0), "
-        "COALESCE(forward_query, 1) "
+        "COALESCE(forward_query, 1), COALESCE(time_start_hour, -1), COALESCE(time_end_hour, -1), time_url "
         "FROM links WHERE slug = ?;";
 
     sqlite3_stmt *stmt = NULL;
@@ -1125,6 +1160,9 @@ char *get_link_inspect_json(const char *slug) {
     int redirect_code = sqlite3_column_int(stmt, 18);
     int interstitial = sqlite3_column_int(stmt, 19);
     int forward_query = sqlite3_column_int(stmt, 20);
+    int time_start = sqlite3_column_int(stmt, 21);
+    int time_end = sqlite3_column_int(stmt, 22);
+    const char *time_url = (const char *)sqlite3_column_text(stmt, 23);
 
     const char *status = "active";
     if (!is_active) status = "disabled";
@@ -1155,6 +1193,10 @@ char *get_link_inspect_json(const char *slug) {
     cJSON_AddBoolToObject(root, "has_geo_route", geo_country != NULL && geo_country[0] != '\0' && geo_url != NULL && geo_url[0] != '\0');
     if (geo_country && geo_country[0]) cJSON_AddStringToObject(root, "geo_country", geo_country);
     else cJSON_AddNullToObject(root, "geo_country");
+    int has_time_route = (time_url != NULL && time_url[0] != '\0' && time_start >= 0 && time_end >= 0 && time_start != time_end);
+    cJSON_AddBoolToObject(root, "has_time_route", has_time_route);
+    cJSON_AddNumberToObject(root, "time_start_hour", has_time_route ? time_start : -1);
+    cJSON_AddNumberToObject(root, "time_end_hour", has_time_route ? time_end : -1);
     cJSON_AddBoolToObject(root, "interstitial", interstitial != 0);
     cJSON_AddBoolToObject(root, "forward_query", forward_query != 0);
     cJSON_AddNumberToObject(root, "alt_weight", alt_weight);
@@ -1240,6 +1282,204 @@ char *get_bio_collection_json(const char *profile) {
     }
     sqlite3_finalize(stmt);
     cJSON_AddItemToObject(root, "links", items);
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return json;
+}
+
+static void sanitize_vcard_text(const char *input, char *output, size_t output_len) {
+    if (!output || output_len == 0) return;
+    output[0] = '\0';
+    if (!input) return;
+
+    size_t pos = 0;
+    for (size_t i = 0; input[i] != '\0' && pos + 1U < output_len; i++) {
+        unsigned char c = (unsigned char)input[i];
+        if (c < 0x20U || c == 0x7fU || c == ';' || c == ':' || c == '\\') {
+            output[pos++] = ' ';
+        } else {
+            output[pos++] = (char)c;
+        }
+    }
+    output[pos] = '\0';
+}
+
+char *get_bio_vcard(const char *profile, const char *base_url) {
+    if (!profile || !is_valid_slug(profile, 24U)) return NULL;
+    const char *safe_base = (base_url && base_url[0]) ? base_url : "https://c.micutu.com";
+
+    char tag_query[32];
+    int n = snprintf(tag_query, sizeof(tag_query), "bio-%s", profile);
+    if (n < 0 || (size_t)n >= sizeof(tag_query)) return NULL;
+
+    static const char sql[] =
+        "SELECT slug, COALESCE(title, slug) "
+        "FROM links "
+        "WHERE COALESCE(is_active, 1) = 1 "
+        "AND (password IS NULL OR password = '') "
+        "AND (expires_at IS NULL OR datetime('now') <= expires_at) "
+        "AND (activates_at IS NULL OR datetime('now') >= activates_at) "
+        "AND (COALESCE(max_clicks, 0) = 0 OR COALESCE(clicks_count, 0) < max_clicks) "
+        "AND (',' || COALESCE(tags, '') || ',' LIKE '%,' || ? || ',%' "
+        "     OR ',' || COALESCE(tags, '') || ',' LIKE '%,' || ? || ',%') "
+        "ORDER BY created_at DESC LIMIT 10;";
+
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) return NULL;
+    sqlite3_bind_text(stmt, 1, tag_query, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, profile, -1, SQLITE_TRANSIENT);
+
+    size_t cap = 4096U;
+    char *vcf = malloc(cap);
+    if (!vcf) {
+        sqlite3_finalize(stmt);
+        return NULL;
+    }
+
+    int head = snprintf(
+        vcf, cap,
+        "BEGIN:VCARD\r\n"
+        "VERSION:3.0\r\n"
+        "FN:@%s (c.micutu.com Bio Hub)\r\n"
+        "N:%s;@;;;\r\n"
+        "ORG:c.micutu.com Link-in-Bio\r\n"
+        "URL:%s/bio/%s\r\n",
+        profile, profile, safe_base, profile);
+    size_t pos = (head > 0 && (size_t)head < cap) ? (size_t)head : 0;
+
+    int item_idx = 1;
+    while (sqlite3_step(stmt) == SQLITE_ROW && item_idx <= 10) {
+        const char *slug = (const char *)sqlite3_column_text(stmt, 0);
+        const char *title = (const char *)sqlite3_column_text(stmt, 1);
+        if (!slug) continue;
+
+        char clean_title[96];
+        sanitize_vcard_text(title && title[0] ? title : slug, clean_title, sizeof(clean_title));
+        if (pos + 256U >= cap) break;
+        int w = snprintf(vcf + pos, cap - pos,
+                         "ITEM%d.URL:%s/%s\r\n"
+                         "ITEM%d.X-ABLabel:%s\r\n",
+                         item_idx, safe_base, slug, item_idx, clean_title);
+        if (w > 0) pos += (size_t)w;
+        item_idx++;
+    }
+    sqlite3_finalize(stmt);
+
+    snprintf(vcf + pos, cap - pos, "END:VCARD\r\n");
+    return vcf;
+}
+
+char *get_public_trends_json(void) {
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return NULL;
+
+    int active_public_links = 0;
+    int total_redirects = 0;
+    int redirects_24h = 0;
+
+    static const char summary_sql[] =
+        "SELECT "
+        "(SELECT COUNT(*) FROM links WHERE COALESCE(is_active, 1) = 1 "
+        " AND (password IS NULL OR password = '') "
+        " AND (expires_at IS NULL OR datetime('now') <= expires_at)), "
+        "(SELECT COUNT(*) FROM visits), "
+        "(SELECT COUNT(*) FROM visits WHERE timestamp >= datetime('now', '-24 hours'));";
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, summary_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            active_public_links = sqlite3_column_int(stmt, 0);
+            total_redirects = sqlite3_column_int(stmt, 1);
+            redirects_24h = sqlite3_column_int(stmt, 2);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    cJSON_AddNumberToObject(root, "active_public_links", active_public_links);
+    cJSON_AddNumberToObject(root, "total_redirects", total_redirects);
+    cJSON_AddNumberToObject(root, "redirects_last_24h", redirects_24h);
+
+    cJSON *devices = cJSON_AddArrayToObject(root, "top_devices");
+    if (devices && sqlite3_prepare_v2(
+            db, "SELECT COALESCE(device_type, 'unknown'), COUNT(*) AS c FROM visits GROUP BY device_type ORDER BY c DESC LIMIT 6;",
+            -1, &stmt, NULL) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const char *dev = (const char *)sqlite3_column_text(stmt, 0);
+            int cnt = sqlite3_column_int(stmt, 1);
+            cJSON *item = cJSON_CreateObject();
+            if (item && dev) {
+                cJSON_AddStringToObject(item, "device", dev);
+                cJSON_AddNumberToObject(item, "visits", cnt);
+                cJSON_AddItemToArray(devices, item);
+            } else {
+                cJSON_Delete(item);
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    cJSON *countries = cJSON_AddArrayToObject(root, "top_countries");
+    if (countries && sqlite3_prepare_v2(
+            db, "SELECT COALESCE(country_code, 'XX'), COUNT(*) AS c FROM visits WHERE COALESCE(country_code, 'XX') != 'XX' GROUP BY country_code ORDER BY c DESC LIMIT 8;",
+            -1, &stmt, NULL) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const char *cc = (const char *)sqlite3_column_text(stmt, 0);
+            int cnt = sqlite3_column_int(stmt, 1);
+            cJSON *item = cJSON_CreateObject();
+            if (item && cc) {
+                cJSON_AddStringToObject(item, "country", cc);
+                cJSON_AddNumberToObject(item, "visits", cnt);
+                cJSON_AddItemToArray(countries, item);
+            } else {
+                cJSON_Delete(item);
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    cJSON *bio_tags = cJSON_AddArrayToObject(root, "featured_bio_tags");
+    if (bio_tags && sqlite3_prepare_v2(
+            db,
+            "SELECT tags FROM links WHERE COALESCE(is_active, 1) = 1 "
+            "AND (password IS NULL OR password = '') "
+            "AND tags IS NOT NULL AND tags != '' "
+            "AND (expires_at IS NULL OR datetime('now') <= expires_at) "
+            "ORDER BY COALESCE(clicks_count, 0) DESC, created_at DESC LIMIT 40;",
+            -1, &stmt, NULL) == SQLITE_OK) {
+        char seen_tags[8][32];
+        int seen_count = 0;
+        while (sqlite3_step(stmt) == SQLITE_ROW && seen_count < 8) {
+            const char *raw_tags = (const char *)sqlite3_column_text(stmt, 0);
+            if (!raw_tags) continue;
+            char buf[160];
+            snprintf(buf, sizeof(buf), "%s", raw_tags);
+            char *saveptr = NULL;
+            for (char *tok = strtok_r(buf, ",", &saveptr); tok != NULL && seen_count < 8; tok = strtok_r(NULL, ",", &saveptr)) {
+                const char *clean_tok = (strncmp(tok, "bio-", 4) == 0 && tok[4] != '\0') ? (tok + 4) : tok;
+                if (!is_valid_slug(clean_tok, 24U)) continue;
+                int already = 0;
+                for (int i = 0; i < seen_count; i++) {
+                    if (strcasecmp(seen_tags[i], clean_tok) == 0) {
+                        already = 1;
+                        break;
+                    }
+                }
+                if (already) continue;
+                snprintf(seen_tags[seen_count], sizeof(seen_tags[seen_count]), "%s", clean_tok);
+                seen_count++;
+
+                char bio_url[48];
+                snprintf(bio_url, sizeof(bio_url), "/bio/%s", clean_tok);
+                cJSON *t_obj = cJSON_CreateObject();
+                if (t_obj) {
+                    cJSON_AddStringToObject(t_obj, "tag", clean_tok);
+                    cJSON_AddStringToObject(t_obj, "bio_url", bio_url);
+                    cJSON_AddItemToArray(bio_tags, t_obj);
+                }
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+
     char *json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     return json;

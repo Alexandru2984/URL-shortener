@@ -58,9 +58,11 @@
 "  <meta property=\"og:type\" content=\"website\">\n" \
 "  <meta property=\"og:title\" content=\"%s - c.micutu.com\">\n" \
 "  <meta property=\"og:description\" content=\"Verified short link pointing to %s (%d visits).\">\n" \
-"  <meta property=\"og:image\" content=\"%s/qr/%s.svg\">\n" \
+"  <meta property=\"og:image\" content=\"%s/og/%s.svg\">\n" \
+"  <meta property=\"og:image:width\" content=\"1200\">\n" \
+"  <meta property=\"og:image:height\" content=\"630\">\n" \
 "  <meta property=\"og:url\" content=\"%s/p/%s\">\n" \
-"  <meta name=\"twitter:card\" content=\"summary\">\n" \
+"  <meta name=\"twitter:card\" content=\"summary_large_image\">\n" \
 "  <meta name=\"twitter:title\" content=\"%s - c.micutu.com\">\n" \
 "  <meta name=\"twitter:description\" content=\"Verified short link pointing to %s.\">\n" \
 "  <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\n" \

@@ -333,7 +333,22 @@ int main(void) {
                                    "Mozilla/5.0 (compatible; TelegramBot; +https://telegram.org/bot)", NULL,
                                    resp, sizeof(resp)) == 200);
         CHECK(strstr(resp, "property=\"og:title\"") != NULL);
-        CHECK(strstr(resp, "property=\"og:image\"") != NULL);
+        CHECK(strstr(resp, "property=\"og:image\" content=\"https://c.micutu.com/og/preview-me.svg\"") != NULL);
+
+        // 13. 1200x630 Widescreen OpenGraph SVG Banner, Bio vCard (.vcf), Public Platform Pulse & Time-Window Routing
+        CHECK(send_http_request(port, "GET", "/og/preview-me.svg", NULL, NULL, resp, sizeof(resp)) == 200);
+        CHECK(strstr(resp, "width=\"1200\" height=\"630\"") != NULL);
+        CHECK(send_http_request(port, "GET", "/bio/e2e.vcf", NULL, NULL, resp, sizeof(resp)) == 200);
+        CHECK(strstr(resp, "BEGIN:VCARD") != NULL);
+        CHECK(send_http_request(port, "GET", "/api/trends", NULL, NULL, resp, sizeof(resp)) == 200);
+        CHECK(strstr(resp, "\"active_public_links\"") != NULL);
+        CHECK(send_http_request(
+                  port, "POST", "/shorten", admin_key,
+                  "{\"url\":\"https://example.test/off-hours\",\"custom_slug\":\"daypart-e2e\",\"time_start_hour\":9,\"time_end_hour\":17,\"time_url\":\"https://example.test/work-hours\"}",
+                  resp, sizeof(resp)) == 201);
+        CHECK(send_http_request(port, "GET", "/api/inspect/daypart-e2e", NULL, NULL, resp, sizeof(resp)) == 200);
+        CHECK(strstr(resp, "\"has_time_route\":true") != NULL);
+        CHECK(strstr(resp, "\"time_start_hour\":9") != NULL);
 
         CHECK(send_http_request(port, "DELETE", "/e2e-slug", admin_key, NULL, resp, sizeof(resp)) == 200);
         CHECK(send_http_request(port, "GET", "/e2e-slug", NULL, NULL, resp, sizeof(resp)) == 404);

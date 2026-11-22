@@ -7,14 +7,18 @@ A high-performance, security-hardened URL shortener, native SVG QR code generato
 - **Cryptographic Slugs, Idempotency & Custom Aliases**:
   - Unbiased CSPRNG (`RAND_bytes`) short slugs or normalized custom slugs with reserved-route protection.
   - Safe API retry support via `Idempotency-Key` request headers (`X-Idempotency-Key` / `Idempotency-Key`).
-- **Smart Device Routing, A/B Split Testing, UTM Campaign Builder & Bulk Creation**:
+- **Smart Device Routing, Geo/Time-Window Routing, A/B Split Testing & Bulk Creation**:
   - **Mobile Deep-Links (`mobile_url`)**: Automatically routes mobile User-Agents to an optional mobile/app destination while desktop visitors receive the primary URL.
+  - **Cloudflare Geo-Targeted Routing (`geo_country` & `geo_url`)**: Routes visitors matching a 2-letter ISO country code (`CF-IPCountry` / `X-Country-Code`) to a localized URL.
+  - **UTC Time-Window Dayparting (`time_start_hour`, `time_end_hour`, `time_url`)**: Routes traffic during specific UTC hours (including overnight wrap-around windows) to a dedicated time-of-day URL.
   - **Cryptographic A/B Split Testing (`alt_url` & `alt_weight`)**: Unbiased CSPRNG (`RAND_bytes` rejection-sampled `0..99`) weighted traffic splitting between Variant A (`url`) and Variant B (`alt_url`, `1..99%`).
+  - **Dynamic Query Parameter Passthrough (`forward_query`)**: Forwards incoming UTM/campaign query parameters on redirect while preserving URL fragments.
   - **Native UTM Builder**: Automatically URL-encodes and appends `utm_source`, `utm_medium`, and `utm_campaign` parameters before storing the link, preserving fragment identifiers (`#...`).
   - **Batch Shortening (`POST /api/bulk/shorten`)**: Shorten up to 25 links in a single request via UI or API.
-- **Social OpenGraph Cards & Link-in-Bio Micro-Hubs**:
-  - **Social Card Preview (`GET /p/<slug>`)**: Renders rich OpenGraph/Twitter Card metadata with embedded SVG QR code and safe destination preview for social sharing.
-  - **Link-in-Bio Collections (`GET /bio/<tag>` & `GET /api/bio/<tag>`)**: Any tag automatically generates a responsive Link-in-Bio landing page listing all active, public (non-password) links carrying that tag.
+- **Social OpenGraph Cards, 1200x630 OG SVG Banners & Link-in-Bio Micro-Hubs**:
+  - **Social Card Preview (`GET /p/<slug>` & Auto-Unfurling)**: Automatically serves rich OpenGraph/Twitter Card metadata to social crawlers (`TelegramBot`, `Twitterbot`, `Discordbot`, `WhatsApp`, `facebookexternalhit`, `Slackbot`) without burning 1-click self-destruct links.
+  - **1200x630 Widescreen OpenGraph SVG Banner (`GET /og/<slug>.svg`)**: Dynamically renders a widescreen SVG social banner with link title, target host, visit count, and embedded ISO 18004 QR code.
+  - **Link-in-Bio Collections (`GET /bio/<tag>`, `GET /bio/<tag>.vcf` & `GET /api/bio/<tag>`)**: Any tag automatically generates a responsive Link-in-Bio landing page and downloadable RFC 2426 vCard 3.0 contact card (`.vcf`).
 - **Advanced Link Controls**:
   - Optional expiration (`ttl_hours`), scheduled activation (`activates_in_hours`), and maximum click limits (`max_clicks`, including 1-click self-destruct links).
   - Optional title/notes, comma-separated tags, and instant enable/disable toggling from the Admin Dashboard.

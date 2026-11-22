@@ -501,8 +501,48 @@
 "      document.querySelectorAll('[data-tab-pane]').forEach((pane) => {\n" \
 "        pane.hidden = pane.getAttribute('data-tab-pane') !== target;\n" \
 "      });\n" \
+"      if (target === 'pulse') loadPlatformPulse();\n" \
 "    });\n" \
 "  });\n" \
+"\n" \
+"  async function loadPlatformPulse() {\n" \
+"    const box = byId('pulseBox');\n" \
+"    if (!box) return;\n" \
+"    try {\n" \
+"      const res = await fetch('/api/trends', { cache: 'no-store' });\n" \
+"      if (!res.ok) throw new Error('Failed');\n" \
+"      const data = await res.json();\n" \
+"      box.replaceChildren();\n" \
+"      const addRow = (k, v) => {\n" \
+"        const r = document.createElement('div');\n" \
+"        r.className = 'list-row';\n" \
+"        const s1 = document.createElement('span'); s1.className = 'hint'; s1.textContent = k;\n" \
+"        const s2 = document.createElement('strong'); s2.textContent = String(v);\n" \
+"        r.append(s1, s2);\n" \
+"        box.append(r);\n" \
+"      };\n" \
+"      addRow('Active Public Links', data.active_public_links || 0);\n" \
+"      addRow('Total Platform Redirects', data.total_redirects || 0);\n" \
+"      addRow('Redirects (Last 24h)', data.redirects_last_24h || 0);\n" \
+"      if (Array.isArray(data.featured_bio_tags) && data.featured_bio_tags.length) {\n" \
+"        const h = document.createElement('h3');\n" \
+"        h.textContent = 'Featured Public Link-in-Bio Hubs';\n" \
+"        box.append(h);\n" \
+"        const act = document.createElement('div');\n" \
+"        act.className = 'actions';\n" \
+"        for (const item of data.featured_bio_tags) {\n" \
+"          const a = document.createElement('a');\n" \
+"          a.className = 'btn btn-sm';\n" \
+"          a.href = item.bio_url || ('/bio/' + encodeURIComponent(item.tag));\n" \
+"          a.textContent = '@' + item.tag;\n" \
+"          act.append(a);\n" \
+"        }\n" \
+"        box.append(act);\n" \
+"      }\n" \
+"    } catch (e) {\n" \
+"      box.textContent = 'Could not load platform pulse.';\n" \
+"    }\n" \
+"  }\n" \
 "\n" \
 "  const result = byId('result');\n" \
 "  const form = byId('shortenForm');\n" \
@@ -624,7 +664,12 @@
 "      cardBtn.href = '/p/' + encodeURIComponent(slug);\n" \
 "      cardBtn.target = '_blank';\n" \
 "      cardBtn.textContent = 'Social Card';\n" \
-"      actions.append(stats, inspect, qrBtn, cardBtn);\n" \
+"      const ogBtn = document.createElement('a');\n" \
+"      ogBtn.className = 'btn btn-sm';\n" \
+"      ogBtn.href = '/og/' + encodeURIComponent(slug) + '.svg';\n" \
+"      ogBtn.target = '_blank';\n" \
+"      ogBtn.textContent = 'OG Banner SVG';\n" \
+"      actions.append(stats, inspect, qrBtn, cardBtn, ogBtn);\n" \
 "    }\n" \
 "    left.append(label, link, actions);\n" \
 "    grid.append(left);\n" \
@@ -680,6 +725,9 @@
 "      const altWeight = byId('altWeight') ? Number(byId('altWeight').value || 0) : 0;\n" \
 "      const geoCountry = byId('geoCountry') ? byId('geoCountry').value.trim().toUpperCase() : '';\n" \
 "      const geoUrl = byId('geoUrl') ? byId('geoUrl').value.trim() : '';\n" \
+"      const timeStartText = byId('timeStartHour') ? byId('timeStartHour').value.trim() : '';\n" \
+"      const timeEndText = byId('timeEndHour') ? byId('timeEndHour').value.trim() : '';\n" \
+"      const timeUrl = byId('timeUrl') ? byId('timeUrl').value.trim() : '';\n" \
 "      const redirectCode = byId('redirectCode') ? Number(byId('redirectCode').value || 302) : 302;\n" \
 "      const interstitial = byId('interstitial') ? byId('interstitial').value === '1' : false;\n" \
 "      const utmSource = byId('utmSource') ? byId('utmSource').value.trim() : '';\n" \
@@ -709,6 +757,11 @@
 "      if (mobileUrl) payload.mobile_url = mobileUrl;\n" \
 "      if (altUrl && altWeight > 0) { payload.alt_url = altUrl; payload.alt_weight = altWeight; }\n" \
 "      if (geoCountry && geoUrl) { payload.geo_country = geoCountry; payload.geo_url = geoUrl; }\n" \
+"      if (timeUrl && timeStartText !== '' && timeEndText !== '') {\n" \
+"        payload.time_url = timeUrl;\n" \
+"        payload.time_start_hour = Number(timeStartText);\n" \
+"        payload.time_end_hour = Number(timeEndText);\n" \
+"      }\n" \
 "      if (redirectCode !== 302) payload.redirect_code = redirectCode;\n" \
 "      if (interstitial) payload.interstitial = true;\n" \
 "      if (utmSource) payload.utm_source = utmSource;\n" \
@@ -1052,9 +1105,14 @@
 "        csvLink.className = 'btn btn-sm';\n" \
 "        csvLink.href = '/api/stats/' + encodeURIComponent(slug) + '/export.csv';\n" \
 "        csvLink.textContent = 'Export Analytics CSV';\n" \
+"        const ogLink = document.createElement('a');\n" \
+"        ogLink.className = 'btn btn-sm';\n" \
+"        ogLink.href = '/og/' + encodeURIComponent(slug) + '.svg';\n" \
+"        ogLink.target = '_blank';\n" \
+"        ogLink.textContent = '1200x630 OG Banner SVG';\n" \
 "        const actWrap = document.createElement('div');\n" \
 "        actWrap.className = 'actions';\n" \
-"        actWrap.append(copyMd, csvLink);\n" \
+"        actWrap.append(copyMd, csvLink, ogLink);\n" \
 "        row.append(img, actWrap);\n" \
 "        badgeBox.append(h2, row);\n" \
 "      }\n" \

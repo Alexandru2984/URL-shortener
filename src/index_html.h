@@ -50,6 +50,7 @@
 "        <button type=\"button\" class=\"tab-btn active\" data-tab-target=\"shorten\">Shorten URL</button>\n" \
 "        <button type=\"button\" class=\"tab-btn\" data-tab-target=\"bulk\">Bulk Shorten</button>\n" \
 "        <button type=\"button\" class=\"tab-btn\" data-tab-target=\"inspect\">Inspect Link</button>\n" \
+"        <button type=\"button\" class=\"tab-btn\" data-tab-target=\"pulse\">Platform Pulse</button>\n" \
 "        <button type=\"button\" class=\"tab-btn\" data-tab-target=\"api\">API &amp; C CLI</button>\n" \
 "      </div>\n" \
 "      <div data-tab-pane=\"shorten\">\n" \
@@ -100,6 +101,11 @@
 "            <div class=\"row\">\n" \
 "              <div class=\"field\"><label for=\"geoCountry\">Geo-Target Country ISO (e.g. RO, DE, US)</label><input id=\"geoCountry\" type=\"text\" maxlength=\"2\" autocomplete=\"off\" placeholder=\"RO\"></div>\n" \
 "              <div class=\"field\"><label for=\"geoUrl\">Geo-Target Destination URL (optional)</label><input id=\"geoUrl\" type=\"url\" autocomplete=\"off\" placeholder=\"https://ro.example.com/oferta\"></div>\n" \
+"            </div>\n" \
+"            <div class=\"row-3\">\n" \
+"              <div class=\"field\"><label for=\"timeStartHour\">Time Route Start (UTC 0-23)</label><input id=\"timeStartHour\" type=\"number\" min=\"0\" max=\"23\" placeholder=\"9\"></div>\n" \
+"              <div class=\"field\"><label for=\"timeEndHour\">Time Route End (UTC 0-23)</label><input id=\"timeEndHour\" type=\"number\" min=\"0\" max=\"23\" placeholder=\"17\"></div>\n" \
+"              <div class=\"field\"><label for=\"timeUrl\">Time-Window URL (optional)</label><input id=\"timeUrl\" type=\"url\" autocomplete=\"off\" placeholder=\"https://example.com/business-hours\"></div>\n" \
 "            </div>\n" \
 "            <div class=\"row-3\">\n" \
 "              <div class=\"field\"><label for=\"utmSource\">UTM Source</label><input id=\"utmSource\" type=\"text\" autocomplete=\"off\" placeholder=\"newsletter\"></div>\n" \
@@ -156,6 +162,10 @@
 "          <button type=\"submit\" class=\"primary\">Inspect Link</button>\n" \
 "        </form>\n" \
 "        <div id=\"inspectResult\" class=\"panel\" hidden></div>\n" \
+"      </div>\n" \
+"      <div data-tab-pane=\"pulse\" hidden>\n" \
+"        <p class=\"hint\">Privacy-preserving aggregate platform telemetry and featured public Link-in-Bio collections.</p>\n" \
+"        <div id=\"pulseBox\" class=\"panel\"><p class=\"hint\">Loading live platform pulse...</p></div>\n" \
 "      </div>\n" \
 "      <div data-tab-pane=\"api\" hidden>\n" \
 "        <p class=\"hint\">Use a Scoped Creator Token (<code>csh_...</code>) or Admin API Key in the <code>X-API-Key</code> header.</p>\n" \

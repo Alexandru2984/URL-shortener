@@ -197,6 +197,31 @@ int main(void) {
     CHECK(merge_query_string_into_url("https://example.test/page?v=1#reviews", "utm_source=tw", merged, sizeof(merged)) == 0);
     CHECK(strcmp(merged, "https://example.test/page?v=1&utm_source=tw#reviews") == 0);
 
+    // Time-window (UTC hour dayparting) routing checks
+    CHECK(is_hour_in_time_window(9, 9, 17) == 1);
+    CHECK(is_hour_in_time_window(16, 9, 17) == 1);
+    CHECK(is_hour_in_time_window(17, 9, 17) == 0);
+    CHECK(is_hour_in_time_window(8, 9, 17) == 0);
+    // Overnight wrap-around window (22:00..06:00 UTC)
+    CHECK(is_hour_in_time_window(23, 22, 6) == 1);
+    CHECK(is_hour_in_time_window(2, 22, 6) == 1);
+    CHECK(is_hour_in_time_window(6, 22, 6) == 0);
+    CHECK(is_hour_in_time_window(14, 22, 6) == 0);
+    CHECK(is_hour_in_time_window(10, 10, 10) == 0);
+    CHECK(is_hour_in_time_window(-1, 9, 17) == 0);
+
+    // 1200x630 Widescreen OpenGraph Social Banner SVG generator
+    char *og_svg = qr_generate_og_card_svg("https://c.micutu.com/demo", "demo",
+                                           "Release <v2>", "example.test", "VERIFIED", 128);
+    CHECK(og_svg != NULL);
+    if (og_svg) {
+        CHECK(strstr(og_svg, "width=\"1200\" height=\"630\"") != NULL);
+        CHECK(strstr(og_svg, "Release &lt;v2&gt;") != NULL);
+        CHECK(strstr(og_svg, "example.test") != NULL);
+        CHECK(strstr(og_svg, "<path fill=\"#0f172a\" d=\"M") != NULL);
+        free(og_svg);
+    }
+
     if (failures != 0) return 1;
     puts("test_utils: ok");
     return 0;

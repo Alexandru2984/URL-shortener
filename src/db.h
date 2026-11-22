@@ -23,6 +23,9 @@ struct link_options {
     const char *geo_url;
     int interstitial;
     int forward_query;
+    int time_start_hour;
+    int time_end_hour;
+    const char *time_url;
 };
 
 int init_db(const char *db_path, const char *analytics_hmac_key);
@@ -58,6 +61,8 @@ char *get_detailed_stats_json(const char *slug);
 char *export_slug_analytics_csv(const char *slug);
 char *get_link_inspect_json(const char *slug);
 char *get_bio_collection_json(const char *profile);
+char *get_bio_vcard(const char *profile, const char *base_url);
+char *get_public_trends_json(void);
 
 // Observability & Prometheus metrics
 char *get_prometheus_metrics(long uptime_seconds);

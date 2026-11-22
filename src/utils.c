@@ -385,6 +385,16 @@ int is_social_crawler(const char *user_agent) {
             strstr(lower, "applebot")) ? 1 : 0;
 }
 
+int is_hour_in_time_window(int current_hour, int start_hour, int end_hour) {
+    if (current_hour < 0 || current_hour > 23) return 0;
+    if (start_hour < 0 || start_hour > 23 || end_hour < 0 || end_hour > 23) return 0;
+    if (start_hour == end_hour) return 0;
+    if (start_hour < end_hour) {
+        return (current_hour >= start_hour && current_hour < end_hour) ? 1 : 0;
+    }
+    return (current_hour >= start_hour || current_hour < end_hour) ? 1 : 0;
+}
+
 static int is_private_or_reserved_ipv4(uint32_t ip_host_order) {
     if ((ip_host_order & 0xFF000000U) == 0x00000000U) return 1; // 0.0.0.0/8
     if ((ip_host_order & 0xFF000000U) == 0x0A000000U) return 1; // 10.0.0.0/8
