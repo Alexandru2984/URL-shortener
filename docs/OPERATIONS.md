@@ -66,6 +66,9 @@ working, but disables caching, blocks badges on other sites and limits snapshots
 Compare the vhost with the installed one first; local additions, such as analytics hosts in
 the Content-Security-Policy, are not in the template.
 
+Cloudflare's "Browser Cache TTL" setting raises shorter lifetimes, so click badges can lag by
+that time. Choose "Respect Existing Headers" to keep the lifetimes set by the application.
+
 ## Rollout checklist
 
 1. Run `make check && make test-sanitize && make` from the release checkout.

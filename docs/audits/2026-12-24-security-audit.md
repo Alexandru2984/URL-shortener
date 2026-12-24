@@ -71,7 +71,7 @@ error; uptime was wrong; social cards were SVG, which networks do not show.
 
 ## Limitations and remaining risk
 
-- Production data, secrets and private NGINX files were not read.
+- During the audit, production data, secrets and private NGINX files were not read.
 - Rate limits live in memory. A restart clears them, and they are not shared between instances.
 - Two password checks run at the same time. An attacker with many addresses can still make
   other visitors of protected links wait or receive `503`; the rest of the site is not affected.
@@ -80,5 +80,12 @@ error; uptime was wrong; social cards were SVG, which networks do not show.
 - The destination of a link is not checked against reputation lists, because the service has no
   outbound access. Public creation therefore depends on reports and on the blocklist.
 - Browser tests are not part of CI.
-- The production vhost allows inline scripts, unlike the template. Cloudflare adds an inline
-  script to pages, which the stricter policy blocks.
+- Cloudflare adds an inline script to pages. The vhost allows it with a per-request nonce, so
+  no other inline script runs.
+
+## Deployment status
+
+The fixes were deployed to production on 2026-12-24, together with the merged NGINX vhost.
+Existing links, headers, body limits, edge caching of administrator exports and the browser
+interface were verified on the public address. This step read the installed NGINX files and
+row counts of the production database.
