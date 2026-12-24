@@ -1,31 +1,57 @@
 #!/usr/bin/env bash
-# Downloads the phishing domain list for the shortener. The service itself has no outbound
-# network access; it notices the new file within a minute.
+# Refreshes the phishing domain list from the Phishing.Database repository. The shortener
+# itself has no outbound network access; it notices the new file within a minute.
 set -Eeuo pipefail
 export LC_ALL=C
 
-url="${THREAT_LIST_URL:-https://phish.co.za/latest/phishing-domains-ACTIVE.txt}"
+name="phishing-domains-ACTIVE"
+source="${THREAT_LIST_SOURCE:-https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/master/${name}}"
+checksums="${THREAT_LIST_CHECKSUMS:-https://raw.githubusercontent.com/Phishing-Database/checksums/master}"
 dir="${STATE_DIRECTORY:?run this from shortener-threats.service}"
 allow="${THREAT_ALLOW_FILE:-/etc/shortener/threats-allow.txt}"
 minimum="${THREAT_LIST_MINIMUM:-50000}"
 
-raw="$(mktemp "${dir}/.download.XXXXXX")"
-new="$(mktemp "${dir}/.domains.XXXXXX")"
-trap 'rm -f "${raw}" "${new}"' EXIT
+work="$(mktemp -d "${dir}/.work.XXXXXX")"
+trap 'rm -rf "${work}"' EXIT
 
-curl --proto '=https' --fail --silent --show-error --location --compressed \
-  --max-time 120 --max-filesize 80000000 --retry 3 --retry-delay 20 \
-  --user-agent 'curl' --output "${raw}" "${url}"
+fetch() {
+  curl --proto '=https' --fail --silent --show-error --location --compressed \
+    --max-time 120 --max-filesize 40000000 --retry 3 --retry-delay 20 --user-agent 'curl' "$1"
+}
 
-# Keep host names only, then drop the reviewed false positives. An exempted name stops
-# matching as a whole, while its listed subdomains stay on the list.
-tr '[:upper:]' '[:lower:]' < "${raw}" | tr -d '\r' \
+expected="$(fetch "${checksums}/${name}.txt.sha256" | cut -c1-64)"
+[[ "${expected}" =~ ^[0-9a-f]{64}$ ]] || { echo "refused: unreadable checksum" >&2; exit 1; }
+
+# Exemptions, without comments and blanks. They are part of the version, so that editing them
+# rebuilds the list even when the source did not change.
+if [[ -r "${allow}" ]]; then sed -E 's/#.*//; s/[[:space:]]+//g; /^$/d' "${allow}"; fi > "${work}/allow"
+version="${expected} $(sha256sum < "${work}/allow" | cut -c1-64)"
+if [[ -f "${dir}/domains.txt" && -f "${dir}/version" && "$(< "${dir}/version")" == "${version}" ]]; then
+  echo "phishing list unchanged"
+  exit 0
+fi
+
+# The list is split into numbered parts, named in a manifest that may repeat itself.
+fetch "${source}/${name}.manifest.txt" | sort -u -V | head -n 20 > "${work}/manifest"
+while read -r part; do
+  [[ "${part}" =~ ^${name}[0-9]{0,2}\.txt$ ]] || { echo "refused: unexpected part in the manifest" >&2; exit 1; }
+  fetch "${source}/${part}" >> "${work}/raw"
+done < "${work}/manifest"
+actual="$(sha256sum < "${work}/raw" | cut -c1-64)"
+if [[ "${actual}" != "${expected}" ]]; then
+  echo "refused: the download does not match the published checksum" >&2
+  exit 1
+fi
+
+# Keep host names only, then drop the exemptions. An exempted name stops matching as a whole,
+# while its listed subdomains stay on the list.
+tr '[:upper:]' '[:lower:]' < "${work}/raw" | tr -d '\r' | sed 's/\.$//' \
   | grep -E '^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{1,63}$' \
-  | { if [[ -r "${allow}" ]]; then grep -vxF -f <(sed -E 's/#.*//; s/[[:space:]]+//g; /^$/d' "${allow}"); else cat; fi; } \
-  | sort -u > "${new}"
+  | grep -vxF -f "${work}/allow" \
+  | sort -u > "${work}/domains"
 
-# A truncated or replaced download must not empty the list.
-count="$(wc -l < "${new}")"
+# A source that shrinks suddenly is more likely broken than cleaned up.
+count="$(wc -l < "${work}/domains")"
 previous=0
 [[ -f "${dir}/domains.txt" ]] && previous="$(wc -l < "${dir}/domains.txt")"
 if (( count < minimum || count * 2 < previous )); then
@@ -33,6 +59,7 @@ if (( count < minimum || count * 2 < previous )); then
   exit 1
 fi
 
-chmod 0640 "${new}"
-mv "${new}" "${dir}/domains.txt"
+chmod 0640 "${work}/domains"
+mv "${work}/domains" "${dir}/domains.txt"
+printf '%s\n' "${version}" > "${dir}/version"
 echo "phishing list updated: ${count} domains, previously ${previous}"

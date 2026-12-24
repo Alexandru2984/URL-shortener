@@ -66,8 +66,11 @@ sudo systemctl enable --now shortener-threats.timer
 ```
 
 Then set `THREAT_LIST_FILE=/var/lib/shortener-threats/domains.txt` and restart the service.
-The job runs without access to the database or the secrets. It refuses a download that is much
-smaller than the previous one, and the service ignores an empty file.
+The job runs without access to the database or the secrets. It reads the published SHA-256
+first, downloads the list from the project's GitHub repository only when that changed, and
+refuses a file that does not match or is much smaller than the previous one. After a failure
+the previous list stays in use. Do not point it at `phish.co.za`: volunteers pay for that
+server, it refuses frequent downloads, and its file differs from the published checksum.
 
 The list has false positives: on the day it was added it named `gravatar.com` and
 `sites.google.com`. Add such names to `/etc/shortener/threats-allow.txt`; they take effect at
