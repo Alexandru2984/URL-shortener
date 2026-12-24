@@ -163,7 +163,12 @@ unsigned char *png_encode(const struct png_image *image, size_t *len_out) {
         uint8_t *out = raw + (size_t)y * (stride + 1U);
         // Filter "up" turns the large flat areas of these images into runs of zeros.
         out[0] = y == 0 ? 0U : 2U;
-        for (size_t i = 0; i < stride; i++) out[i + 1U] = y == 0 ? row[i] : (uint8_t)(row[i] - row[i - stride]);
+        if (y == 0) {
+            memcpy(out + 1, row, stride);
+            continue;
+        }
+        const uint8_t *above = row - stride;
+        for (size_t i = 0; i < stride; i++) out[i + 1U] = (uint8_t)(row[i] - above[i]);
     }
 
     uLongf packed_len = compressBound((uLong)raw_len);

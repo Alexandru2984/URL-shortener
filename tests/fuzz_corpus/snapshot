@@ -1,0 +1,1 @@
+{"version": 2, "links": [{"slug": "abc", "url": "https://example.com/", "title": "t", "tags": "a,b", "password_hash": null, "max_clicks": 3, "alt_url": "https://example.org", "alt_weight": 50, "geo_country": "RO", "geo_url": "https://example.net", "is_active": 1, "redirect_code": 302}]}

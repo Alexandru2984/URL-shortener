@@ -55,6 +55,7 @@ make
 | `make test` | Unit, database and HTTP tests |
 | `make check` | Tests and `cppcheck` |
 | `make test-sanitize` | The same tests under AddressSanitizer and UBSan |
+| `make fuzz` | Fuzz the parsers with libFuzzer for a minute, needs clang |
 | `node tests/pow_worker.mjs` | Check the browser proof-of-work script |
 | `make test-browser` | Interface tests in Chrome, needs Node.js |
 

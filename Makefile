@@ -31,7 +31,7 @@ SANITIZE_TARGET := $(BIN_DIR)/shortener-asan
 SANITIZE_OBJS := $(SRCS:$(SRC_DIR)/%.c=$(BUILD_DIR)/asan/%.o)
 SANITIZE_TESTS := $(TESTS:$(BUILD_DIR)/%=$(BUILD_DIR)/asan/%)
 
-.PHONY: all clean run test check lint sanitize test-sanitize test-browser
+.PHONY: all clean run test check lint sanitize test-sanitize test-browser fuzz
 
 all: $(TARGET) $(CLI_TARGET)
 
@@ -80,6 +80,25 @@ sanitize: $(SANITIZE_TARGET)
 test-sanitize: $(SANITIZE_TESTS)
 	@set -e; for test in $(SANITIZE_TESTS); do $$test; done
 
+# Needs clang with libFuzzer. New inputs are kept in build/fuzz/corpus between runs.
+FUZZ_CC ?= clang
+FUZZ_SECONDS ?= 60
+FUZZ_FLAGS := -std=c17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
+FUZZ_OBJS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/fuzz/%.o,$(filter-out $(SRC_DIR)/main.c,$(SRCS)))
+
+$(BUILD_DIR)/fuzz $(BUILD_DIR)/fuzz/corpus:
+	mkdir -p $@
+
+$(BUILD_DIR)/fuzz/%.o: $(SRC_DIR)/%.c | $(BUILD_DIR)/fuzz
+	$(FUZZ_CC) $(CPPFLAGS) $(FUZZ_FLAGS) -fsanitize=fuzzer-no-link $(DEPFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/fuzz/inputs: $(TEST_DIR)/fuzz_inputs.c $(FUZZ_OBJS)
+	$(FUZZ_CC) $(CPPFLAGS) $(FUZZ_FLAGS) -fsanitize=fuzzer -o $@ $^ $(LDLIBS)
+
+fuzz: $(BUILD_DIR)/fuzz/inputs | $(BUILD_DIR)/fuzz/corpus
+	$< -max_total_time=$(FUZZ_SECONDS) -max_len=2600 -timeout=10 -print_final_stats=1 \
+		-artifact_prefix=$(BUILD_DIR)/fuzz/ $(BUILD_DIR)/fuzz/corpus $(TEST_DIR)/fuzz_corpus
+
 # Needs Node.js and Chrome. Set CHROME to the path of another Chromium-based browser.
 test-browser: $(TARGET)
 	npm --prefix tests/browser ci --ignore-scripts --no-audit --no-fund
@@ -92,4 +111,4 @@ clean:
 	rm -f $(SRC_DIR)/*.o $(SRC_DIR)/*.d $(WEB_ASSETS) $(TARGET) $(CLI_TARGET) $(SANITIZE_TARGET)
 	rm -rf $(BUILD_DIR)
 
--include $(OBJS:.o=.d) $(SANITIZE_OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(SANITIZE_OBJS:.o=.d) $(FUZZ_OBJS:.o=.d)
