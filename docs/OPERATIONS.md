@@ -37,9 +37,38 @@ For the current checkout-based deployment, use
 unit while retaining the existing user and paths; move to the dedicated-service
 template on the next release migration.
 
+### Public creation
+
+`PUBLIC_SHORTEN=1` lets anyone create links and notes. Each request needs a solved
+proof-of-work challenge. Limits: 20 creations a minute and 100 a day per client (IPv6 clients
+count per /64), 1000 an hour for the site. Anonymous links end within a year and cannot use
+routing or tags. Visitors can report a link; the reports are in the admin page, and a link
+disabled there cannot be switched on again by its owner.
+
+A public shortener attracts phishing. Before enabling it, decide who reads the reports, and
+consider a dedicated domain: blocklists can affect the parent domain.
+
+## Upgrading from version 2
+
+The database is upgraded at startup. New columns and tables are added, and the `rate_limit`
+table, which held raw visitor addresses, is dropped. The previous binary still runs on an
+upgraded database, so a rollback only needs the old binary. Behavior that changes:
+
+- Only tags named `bio-<name>` appear on `/bio/<name>`. Other tags became private.
+- Snapshots use version 2 and contain password hashes. Store them like a database backup.
+  Protected links from a version 1 snapshot, which has no hash, are restored disabled.
+- `/og/<slug>.svg` redirects to the PNG card.
+- `X-Real-IP` is trusted only when the connection comes from loopback.
+
+The build needs `zlib1g-dev`. Install the updated NGINX snippet and vhost together: the
+application now owns `Cache-Control` and `Cross-Origin-Resource-Policy`. The old vhost keeps
+working, but disables caching, blocks badges on other sites and limits snapshots to 8 KB.
+Compare the vhost with the installed one first; local additions, such as analytics hosts in
+the Content-Security-Policy, are not in the template.
+
 ## Rollout checklist
 
-1. Run `make check && make sanitize && make` from the release checkout.
+1. Run `make check && make test-sanitize && make` from the release checkout.
 2. Make a consistent SQLite backup before restarting; use SQLite's backup
    command, not a raw file copy while WAL is active.
 3. Install the systemd and NGINX templates. Install

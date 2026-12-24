@@ -1,107 +1,122 @@
-# C URL Shortener (`c.micutu.com`)
+# C URL shortener
 
-A high-performance, security-hardened URL shortener, native SVG QR code generator, smart device router, link-in-bio hub generator, and privacy-first link analytics platform written in pure C17 (`libmicrohttpd`, `SQLite`, `cJSON`, and `OpenSSL`). It serves its responsive browser UI and static assets directly from the compiled binary and includes a standalone pure-C POSIX socket CLI client (`bin/shortener-cli`).
+The software behind [c.micutu.com](https://c.micutu.com): short links, QR codes and one-time
+secret notes, in one C17 binary with an SQLite database. The web interface is compiled into
+the binary. No third-party service is contacted at run time.
 
-## Capabilities
+## Features
 
-- **Cryptographic Slugs, Idempotency & Custom Aliases**:
-  - Unbiased CSPRNG (`RAND_bytes`) short slugs or normalized custom slugs with reserved-route protection.
-  - Safe API retry support via `Idempotency-Key` request headers (`X-Idempotency-Key` / `Idempotency-Key`).
-- **Smart Device Routing, Geo/Time-Window Routing, A/B Split Testing & Bulk Creation**:
-  - **Mobile Deep-Links (`mobile_url`)**: Automatically routes mobile User-Agents to an optional mobile/app destination while desktop visitors receive the primary URL.
-  - **Cloudflare Geo-Targeted Routing (`geo_country` & `geo_url`)**: Routes visitors matching a 2-letter ISO country code (`CF-IPCountry` / `X-Country-Code`) to a localized URL.
-  - **UTC Time-Window Dayparting (`time_start_hour`, `time_end_hour`, `time_url`)**: Routes traffic during specific UTC hours (including overnight wrap-around windows) to a dedicated time-of-day URL.
-  - **Cryptographic A/B Split Testing (`alt_url` & `alt_weight`)**: Unbiased CSPRNG (`RAND_bytes` rejection-sampled `0..99`) weighted traffic splitting between Variant A (`url`) and Variant B (`alt_url`, `1..99%`).
-  - **Dynamic Query Parameter Passthrough (`forward_query`)**: Forwards incoming UTM/campaign query parameters on redirect while preserving URL fragments.
-  - **Native UTM Builder**: Automatically URL-encodes and appends `utm_source`, `utm_medium`, and `utm_campaign` parameters before storing the link, preserving fragment identifiers (`#...`).
-  - **Batch Shortening (`POST /api/bulk/shorten`)**: Shorten up to 25 links in a single request via UI or API.
-- **Social OpenGraph Cards, 1200x630 OG SVG Banners & Link-in-Bio Micro-Hubs**:
-  - **Social Card Preview (`GET /p/<slug>` & Auto-Unfurling)**: Automatically serves rich OpenGraph/Twitter Card metadata to social crawlers (`TelegramBot`, `Twitterbot`, `Discordbot`, `WhatsApp`, `facebookexternalhit`, `Slackbot`) without burning 1-click self-destruct links.
-  - **1200x630 Widescreen OpenGraph SVG Banner (`GET /og/<slug>.svg`)**: Dynamically renders a widescreen SVG social banner with link title, target host, visit count, and embedded ISO 18004 QR code.
-  - **Link-in-Bio Collections (`GET /bio/<tag>`, `GET /bio/<tag>.vcf` & `GET /api/bio/<tag>`)**: Any tag automatically generates a responsive Link-in-Bio landing page and downloadable RFC 2426 vCard 3.0 contact card (`.vcf`).
-- **Advanced Link Controls**:
-  - Optional expiration (`ttl_hours`), scheduled activation (`activates_in_hours`), and maximum click limits (`max_clicks`, including 1-click self-destruct links).
-  - Optional title/notes, comma-separated tags, and instant enable/disable toggling from the Admin Dashboard.
-  - PBKDF2-HMAC-SHA-256 (600,000 iterations) password protection with automatic legacy hash migration and `OPENSSL_cleanse` memory scrubbing.
-- **Scoped Creator Tokens, Security Audit Log & Prometheus Telemetry**:
-  - Issue scoped `csh_...` creator tokens (`SHA-256` hashed at rest) that can only call `POST /shorten` and `POST /api/bulk/shorten` without exposing the master Admin API key.
-  - Built-in security audit log tracking link creations, updates, deletions, token lifecycle events, and failed authentication/unlock attempts.
-  - Authenticated Prometheus exporter (`GET /metrics`) and JSON runtime diagnostics (`GET /api/admin/system`).
-- **Native Pure-C SVG QR Code Generator**:
-  - Standards-compliant ISO/IEC 18004 QR Code encoder (Versions 1–6, Reed-Solomon GF(256) ECC, automatic penalty mask selection) implemented in C (`src/qr.c`) with zero third-party network calls.
-- **Strict Content Security Policy (Zero `'unsafe-inline'`)**:
-  - Same-origin static CSS/JS assets served directly from C memory (`/assets/*`), enabling `script-src 'self'; style-src 'self'` without `'unsafe-inline'`.
-  - Hardened SSRF/redirect target validation blocking loopback, RFC1918 private networks, link-local/cloud metadata IPs, and self-redirect loops.
+**Links**
 
-## HTTP & JSON API
+- Random, readable (`quiet-otter-482`) or custom endings, with a live availability check.
+- End date, start date, click limit (one click included), password, and an optional page that
+  shows the destination first.
+- A private management link: change the destination, pause or delete without an account.
+- Routing by phone, country, UTC hours or a weighted A/B split, plus forwarding of query
+  parameters and campaign (UTM) tags.
+- Up to 25 links in one request, `Idempotency-Key` for safe retries.
+- Bio pages: links tagged `bio-<name>` appear on `/bio/<name>`, with a downloadable contact.
 
-Send the master Admin API key or a Scoped Creator Token (`csh_...`) in the `X-API-Key` header (never in a URL).
+**Images**
 
-| Endpoint | Auth | Purpose |
-| --- | --- | --- |
-| `POST /shorten` | Admin Key or Creator Token | Create a short link (`url`, optional `mobile_url`, `custom_slug`, `password`, `ttl_hours`, `max_clicks`, `activates_in_hours`, `title`, `tags`, `utm_source`, `utm_medium`, `utm_campaign`, `Idempotency-Key` header) |
-| `POST /api/bulk/shorten` | Admin Key or Creator Token | Bulk shorten up to 25 links in one call (`{"links":[...]}`) |
-| `GET /<slug>` | Public | Redirect to target (`302`, device-aware if `mobile_url` is set), or render password prompt / expiration status |
-| `GET /<slug>+` | Public | Shortcut to open the Link Inspector page for `<slug>` |
-| `GET /p/<slug>` | Public | Social Preview Card page with OpenGraph/Twitter tags and embedded QR code |
-| `GET /bio/<tag>` | Public | Responsive Link-in-Bio micro-hub listing active public links for `<tag>` |
-| `GET /api/bio/<tag>` | Public | JSON Link-in-Bio collection for `<tag>` |
-| `POST /unlock/<slug>` | Public | Unlock a password-protected link with JSON `{ "password": "..." }` |
-| `GET /qr/<slug>.svg` | Public | Generate a crisp SVG QR code in pure C (supports `?theme=cyber\|dark\|emerald\|sunset`, `?fg=RRGGBB&bg=RRGGBB`, `?border=1..12`) |
-| `GET /inspect/<slug>` | Public | Interactive Link Inspector page |
-| `GET /api/inspect/<slug>` | Public | JSON link safety & metadata inspection |
-| `GET /stats/<slug>` | Public | Interactive link analytics dashboard (14-day series, 24h UTC heatmap, devices, referrers) |
-| `GET /api/stats/<slug>` | Public | JSON analytics (14-day series, 24h UTC `hourly` distribution, devices, referrers, remaining clicks) |
-| `GET /admin` | Public HTML (In-memory key) | Responsive Admin Dashboard (Links, Creator Tokens, Audit Log, System & Metrics) |
-| `GET /api/admin/links` | Admin Key | List/filter links (`?q=`, `?tag=`, `?status=active\|expired\|disabled`) |
-| `PUT /api/admin/links/<slug>` | Admin Key | Edit link URL, mobile URL, title, tags, TTL, max clicks, active status, or password |
-| `POST /api/admin/bulk-action` | Admin Key | Atomic batch admin action (`{"action":"enable"\|"disable"\|"delete","slugs":[...]}`) |
-| `DELETE /<slug>` | Admin Key | Delete a link and its visit records |
-| `GET /api/admin/export.csv` | Admin Key | Export links & metrics as formula-sanitized RFC 4180 CSV |
-| `GET /api/admin/backup.json` | Admin Key | Export full JSON snapshot backup (`c.micutu.com-snapshot-v1`) |
-| `POST /api/admin/restore` | Admin Key | Restore/import links from a JSON snapshot backup |
-| `GET /api/admin/tokens` | Admin Key | List scoped creator tokens |
-| `POST /api/admin/tokens` | Admin Key | Create a scoped creator token (`name`, optional `ttl_days`) |
-| `DELETE /api/admin/tokens/<id>` | Admin Key | Revoke a scoped creator token |
-| `GET /api/admin/audit` | Admin Key | Retrieve recent security audit events |
-| `GET /api/admin/system` | Admin Key | C17 runtime, SQLite database size, uptime, and link/visit counters JSON |
-| `GET /metrics` | Admin Key | Prometheus text-format metrics exporter |
-| `POST /api/admin/cleanup` | Admin Key | Immediately purge expired links |
-| `GET /openapi.json` | Public | OpenAPI 3.0.3 JSON specification |
-| `GET /health` | Public | JSON health check (`{"status":"ok"}`) |
-| `GET /robots.txt`, `/sitemap.xml`, `/manifest.json` | Public | SEO & Web App Manifest endpoints |
+- QR codes as SVG or PNG for links, Wi-Fi, contacts or any text: colors, shapes and four error
+  correction levels (ISO/IEC 18004 versions 1-20, own encoder).
+- PNG social cards for every link, and SVG badges with live numbers.
 
-## Pure-C CLI Client (`bin/shortener-cli`)
+**Notes**
 
-`make` also compiles `bin/shortener-cli` (`tools/shortener_cli.c`), a zero-bloat C17 terminal client using POSIX sockets:
+- Encrypted in the browser with AES-256-GCM. The key stays after `#` in the link and never
+  reaches the server. A note is deleted when it is read.
+
+**Statistics**
+
+- Visits per day, a weekday and hour map, sources, countries and devices; CSV export.
+- Visitor addresses are stored only as a keyed hash. The owner can make statistics private.
+
+**Operation**
+
+- Admin page with links, abuse reports, creator tokens, blocked domains, security log,
+  snapshots and diagnostics. Prometheus metrics on `/metrics`.
+- Optional public creation without a token, protected by proof of work, limits and reports.
+
+## Build
+
+Install a C17 compiler and the development packages of libmicrohttpd, SQLite, cJSON, OpenSSL
+and zlib. On Debian and Ubuntu:
 
 ```sh
-export SHORTENER_HOST=127.0.0.1
-export SHORTENER_PORT=8086
-export SHORTENER_API_KEY="csh_your_scoped_token"
+sudo apt install build-essential libmicrohttpd-dev libsqlite3-dev libcjson-dev libssl-dev zlib1g-dev cppcheck
+make
+```
 
-./bin/shortener-cli health
-./bin/shortener-cli shorten https://example.com --slug demo --title "Demo" --tag launch --mobile https://m.example.com
+| Command | Purpose |
+| --- | --- |
+| `make` | Build `bin/shortener` and `bin/shortener-cli` |
+| `make test` | Unit, database and HTTP tests |
+| `make check` | Tests and `cppcheck` |
+| `make test-sanitize` | The same tests under AddressSanitizer and UBSan |
+| `node tests/pow_worker.mjs` | Check the browser proof-of-work script |
+
+Run it locally:
+
+```sh
+BASE_URL=http://localhost:8080 API_KEY=$(openssl rand -hex 32) \
+ANALYTICS_HMAC_KEY=$(openssl rand -hex 32) PUBLIC_SHORTEN=1 ./bin/shortener
+```
+
+## Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PORT`, `BIND_ADDRESS` | `8080`, `127.0.0.1` | Listener |
+| `BASE_URL` | | Public address without a trailing slash |
+| `API_KEY` or `API_KEY_FILE` | required | Administrator key; use the file form in production |
+| `ANALYTICS_HMAC_KEY` or `ANALYTICS_HMAC_KEY_FILE` | | Secret that turns visitor addresses into codes |
+| `ANALYTICS_RETENTION_DAYS` | `90` | Days that visits are kept |
+| `PUBLIC_SHORTEN` | `0` | `1` allows links and notes without a token |
+
+See [docs/OPERATIONS.md](docs/OPERATIONS.md) for deployment and
+[docs/audits](docs/audits) for the security audit.
+
+## API
+
+The interactive reference is at `/docs`, and the OpenAPI 3.0 description at `/openapi.json`.
+
+```sh
+curl https://c.micutu.com/shorten \
+  -H "Content-Type: application/json" \
+  -H "X-Creator-Token: csh_your_token" \
+  -d '{"url":"https://example.com/spring","custom_slug":"spring","ttl_hours":720}'
+```
+
+| Access | Credential |
+| --- | --- |
+| Create links and notes | `X-Creator-Token`, `X-API-Key`, or a solved challenge when public creation is on |
+| Change or delete one link | `X-Manage-Token`, returned once at creation |
+| Administration and metrics | `X-API-Key` |
+
+## Command line
+
+```sh
+export SHORTENER_HOST=127.0.0.1 SHORTENER_PORT=8086 SHORTENER_API_KEY="csh_your_token"
+./bin/shortener-cli shorten https://example.com --slug demo --title "Demo"
 ./bin/shortener-cli inspect demo
 ./bin/shortener-cli stats demo
 ./bin/shortener-cli qr demo demo-qr.svg
 ```
 
-## Build and Verification
+It speaks plain HTTP, so use it on the server or through an SSH tunnel.
 
-Install development packages for `libmicrohttpd`, `SQLite3`, `cJSON`, `OpenSSL`, and `cppcheck`, then run:
+## Source layout
 
-```sh
-make
-make test
-make check
-make sanitize
-```
+| Path | Contents |
+| --- | --- |
+| `src/handlers.c` | API routes and request handling |
+| `src/http.c`, `src/ratelimit.c`, `src/pow.c` | Responses and credentials, limits, proof of work |
+| `src/db.c`, `src/extras.c` | Links, visits, tokens and audit log; notes and reports |
+| `src/pages.c`, `src/web.c` | Pages, templates and embedded files |
+| `src/qr.c`, `src/png.c`, `src/images.c` | QR encoder, PNG writer, image routes |
+| `web/` | Templates, styles, scripts and fonts, embedded by `tools/embed.c` |
 
-`make check` runs all unit, database, QR, and end-to-end HTTP integration tests plus exhaustive `cppcheck` static analysis on both `src/` and `tools/`. `make sanitize` builds an AddressSanitizer + UndefinedBehaviorSanitizer binary at `bin/shortener-asan`.
-
-## Production Configuration
-
-The service defaults to `127.0.0.1:8080`; configure the listener through `PORT` and `BIND_ADDRESS`. Use `BASE_URL` without a trailing slash. In production, configure `API_KEY_FILE=/etc/shortener/api_key`, `ANALYTICS_HMAC_KEY_FILE=/etc/shortener/analytics_hmac_key`, and optional `ANALYTICS_RETENTION_DAYS=90`.
-
-Deployment templates and the rollout checklist are documented in [docs/OPERATIONS.md](docs/OPERATIONS.md).
+The interface uses the Schibsted Grotesk font under the SIL Open Font License
+([license](third_party/schibsted-grotesk-OFL.txt)).
