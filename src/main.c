@@ -179,6 +179,8 @@ static void *cleanup_thread_func(void *arg) {
 
 int main(void) {
     umask(0027);
+    // The journal is a pipe: without this, messages would wait there until the process stops.
+    (void)setvbuf(stdout, NULL, _IOLBF, 0);
 
     // Ensure directories exist
     if (ensure_private_directory("data") != 0 || ensure_private_directory("logs") != 0) {
