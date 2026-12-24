@@ -26,11 +26,38 @@ struct link_options {
     int time_start_hour;
     int time_end_hour;
     const char *time_url;
+    int stats_private;
+    const char *manage_hash;
+};
+
+// Partial update. Integer fields use -1 for "keep"; ttl_hours also accepts 0 for "never".
+struct link_update {
+    const char *url;
+    int set_title;
+    const char *title;
+    int set_tags;
+    const char *tags;
+    int ttl_hours;
+    int max_clicks;
+    int is_active;
+    int set_password;
+    const char *password;
+    int set_mobile_url;
+    const char *mobile_url;
+    int set_alt;
+    const char *alt_url;
+    int alt_weight;
+    int set_geo;
+    const char *geo_url;
+    const char *geo_country;
+    int interstitial;
+    int stats_private;
 };
 
 int init_db(const char *db_path, const char *analytics_hmac_key);
 int insert_link(const char *slug, const char *url, int ttl_hours, const char *password);
 int insert_link_ex(const char *slug, const char *url, const struct link_options *opts);
+int update_link_ex(const char *slug, const struct link_update *update);
 int update_link(const char *slug, const char *new_url, const char *title,
                 const char *tags, int ttl_hours, int max_clicks,
                 int is_active, const char *new_password);

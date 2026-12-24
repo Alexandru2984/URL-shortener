@@ -12,6 +12,8 @@ void slugify(const char *input, char *output, int max_len);
 int is_valid_http_url(const char *url, size_t max_len);
 int is_safe_redirect_url(const char *url, const char *base_url, size_t max_len);
 int is_valid_slug(const char *slug, size_t max_len);
+// Valid UTF-8 without control characters.
+int is_valid_text(const char *text);
 int is_valid_tag_list(const char *tags, size_t max_len);
 int is_valid_idempotency_key(const char *key, size_t max_len);
 int append_utm_params(const char *url, const char *utm_source,
@@ -37,6 +39,7 @@ void log_error(const char *format, ...);
 // Password hashing (PBKDF2-HMAC-SHA-256). hash_out must be at least 128 bytes.
 int hash_password(const char *password, char *hash_out, size_t hash_out_len);
 int verify_password(const char *password, const char *stored_hash);
+int is_password_hash(const char *stored_hash);
 int password_needs_rehash(const char *stored_hash);
 
 #endif

@@ -161,7 +161,7 @@ int main(void) {
     // Test smart device routing (mobile_url), A/B split testing, Geo-routing, custom redirect_code & idempotency key lookup
     struct link_options smart_opts = {
         .title = "Smart App Link",
-        .tags = "launch,mobile",
+        .tags = "bio-launch,mobile",
         .mobile_url = "https://m.example.test/app",
         .idempotency_key = "idem-key-2026-001",
         .alt_url = "https://example.test/variant-b",
@@ -234,7 +234,7 @@ int main(void) {
     char *backup_json = export_links_backup_json();
     CHECK(backup_json != NULL);
     if (backup_json) {
-        CHECK(strstr(backup_json, "\"c.micutu.com-snapshot-v1\"") != NULL);
+        CHECK(strstr(backup_json, "\"c.micutu.com-snapshot-v2\"") != NULL);
         free(backup_json);
     }
 
@@ -244,8 +244,37 @@ int main(void) {
     CHECK(restored_cnt == 1 && skipped_cnt == 0);
     cJSON_Delete(restore_doc);
 
+    // Regression: a snapshot round trip keeps passwords, expiry and routing
+    CHECK(insert_link("snap-locked", "https://example.test/private", 5, "s3cret") == 0);
+    char *snapshot = export_links_backup_json();
+    CHECK(snapshot != NULL && strstr(snapshot, "s3cret") == NULL);
+    cJSON *snapshot_doc = cJSON_Parse(snapshot);
+    free(snapshot);
+    CHECK(delete_link("snap-locked") == 0 && delete_link("smart-app") == 0);
+    CHECK(import_links_backup_json(snapshot_doc, "https://c.micutu.com", &restored_cnt, &skipped_cnt) == 0);
+    CHECK(restored_cnt == 2);
+    cJSON_Delete(snapshot_doc);
+    CHECK(get_link("snap-locked", target, sizeof(target), &requires_password) == 0 && requires_password == 1);
+    CHECK(get_link_with_password("snap-locked", "s3cret", target, sizeof(target)) == 0);
+    CHECK(sqlite3_prepare_v2(db, "SELECT expires_at IS NOT NULL FROM links WHERE slug = 'snap-locked';", -1, &statement, NULL) == SQLITE_OK);
+    CHECK(sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int(statement, 0) == 1);
+    sqlite3_finalize(statement);
+    CHECK(get_link_for_visitor("smart-app", "desktop", "RO", target, sizeof(target), &requires_password, &redir_code) == 0);
+    CHECK(strcmp(target, "https://ro.example.test/oferta") == 0 && redir_code == 308);
+
+    // Version 1 snapshots lost the hash: such links must come back disabled, never public
+    cJSON *v1_doc = cJSON_Parse("{\"links\":[{\"slug\":\"v1-locked\",\"url\":\"https://example.test/p\",\"has_password\":true}]}");
+    CHECK(import_links_backup_json(v1_doc, "https://c.micutu.com", &restored_cnt, &skipped_cnt) == 0 && restored_cnt == 1);
+    cJSON_Delete(v1_doc);
+    CHECK(get_link("v1-locked", target, sizeof(target), &requires_password) == -6);
+
+    // Regression: ordinary tags are private, only bio- tags publish a link
+    char *private_tag = get_bio_collection_json("mobile");
+    CHECK(private_tag != NULL && strstr(private_tag, "smart-app") == NULL);
+    free(private_tag);
+
     // Test Link-in-Bio collection JSON, Prometheus metrics, and System diagnostics JSON
-    char *bio_json = get_bio_collection_json("mobile");
+    char *bio_json = get_bio_collection_json("launch");
     CHECK(bio_json != NULL);
     if (bio_json) {
         CHECK(strstr(bio_json, "smart-app") != NULL);

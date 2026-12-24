@@ -52,6 +52,33 @@ int is_valid_slug(const char *slug, size_t max_len) {
     return 1;
 }
 
+// Length in bytes of the well-formed UTF-8 sequence at text, or 0.
+static size_t utf8_sequence_length(const char *text) {
+    const unsigned char *p = (const unsigned char *)text;
+    if (p[0] < 0x80U) return p[0] ? 1U : 0U;
+    size_t len = p[0] >= 0xc2U && p[0] <= 0xdfU ? 2U : (p[0] & 0xf0U) == 0xe0U ? 3U :
+                 p[0] >= 0xf0U && p[0] <= 0xf4U ? 4U : 0U;
+    for (size_t i = 1; i < len; i++) {
+        if ((p[i] & 0xc0U) != 0x80U) return 0;
+    }
+    if (p[0] == 0xe0U && p[1] < 0xa0U) return 0; // overlong
+    if (p[0] == 0xedU && p[1] > 0x9fU) return 0; // surrogates
+    if (p[0] == 0xf0U && p[1] < 0x90U) return 0; // overlong
+    if (p[0] == 0xf4U && p[1] > 0x8fU) return 0; // above U+10FFFF
+    return len;
+}
+
+int is_valid_text(const char *text) {
+    if (!text) return 0;
+    while (*text) {
+        size_t len = utf8_sequence_length(text);
+        if (len == 0 || (unsigned char)*text < 0x20U || *text == 0x7f) return 0;
+        if (len == 2U && (unsigned char)text[0] == 0xc2U && (unsigned char)text[1] < 0xa0U) return 0; // C1 controls
+        text += len;
+    }
+    return 1;
+}
+
 int is_valid_tag_list(const char *tags, size_t max_len) {
     if (!tags) return 1;
     size_t len = strnlen(tags, max_len + 1U);
@@ -677,10 +704,16 @@ void sanitize_csv_field(const char *input, char *output, size_t output_len) {
             if (out_idx + 3U >= output_len) break;
             output[out_idx++] = '"';
             output[out_idx++] = '"';
-        } else if (c >= 0x20U && c <= 0x7eU) {
-            output[out_idx++] = (char)c;
         } else {
-            output[out_idx++] = ' ';
+            size_t len = utf8_sequence_length(input + i);
+            if (len == 0 || c < 0x20U || c == 0x7fU) {
+                output[out_idx++] = ' ';
+                continue;
+            }
+            if (out_idx + len + 1U >= output_len) break;
+            memcpy(output + out_idx, input + i, len);
+            out_idx += len;
+            i += len - 1U;
         }
     }
 
@@ -712,10 +745,12 @@ void html_escape(const char *input, char *output, size_t output_len) {
             memcpy(output + out_idx, entity, entity_len);
             out_idx += entity_len;
         } else {
-            unsigned char c = (unsigned char)input[i];
-            if (c >= 0x20U && c <= 0x7eU) {
-                output[out_idx++] = (char)c;
-            }
+            size_t len = utf8_sequence_length(input + i);
+            if (len == 0 || (unsigned char)input[i] < 0x20U || input[i] == 0x7f) continue;
+            if (out_idx + len >= output_len) break;
+            memcpy(output + out_idx, input + i, len);
+            out_idx += len;
+            i += len - 1U;
         }
     }
     output[out_idx] = '\0';
@@ -993,6 +1028,17 @@ int verify_password(const char *password, const char *stored_hash) {
     if (strchr(stored_hash, ':')) return verify_legacy_salted_sha256(password, stored_hash);
     // Temporary compatibility for rows that are migrated at startup.
     return secure_string_equal(password, stored_hash);
+}
+
+int is_password_hash(const char *stored_hash) {
+    unsigned int iterations = 0;
+    unsigned char salt[PASSWORD_SALT_LEN];
+    unsigned char digest[PASSWORD_DIGEST_LEN];
+    int parsed = stored_hash && parse_pbkdf2_hash(stored_hash, &iterations, salt, digest) == 0;
+    OPENSSL_cleanse(salt, sizeof(salt));
+    OPENSSL_cleanse(digest, sizeof(digest));
+    // The cost ceiling keeps an imported hash from becoming a CPU exhaustion primitive.
+    return parsed && iterations >= 100000U && iterations <= PBKDF2_ITERATIONS * 2U;
 }
 
 int password_needs_rehash(const char *stored_hash) {

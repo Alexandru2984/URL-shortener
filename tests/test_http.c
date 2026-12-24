@@ -209,7 +209,7 @@ int main(void) {
         // Creator token CAN create short links
         CHECK(send_http_request(
                   port, "POST", "/shorten", creator_token,
-                  "{\"url\":\"https://example.test/landing\",\"custom_slug\":\"e2e-slug\",\"max_clicks\":1,\"title\":\"E2E\",\"tags\":\"ci,e2e\"}",
+                  "{\"url\":\"https://example.test/landing\",\"custom_slug\":\"e2e-slug\",\"max_clicks\":1,\"title\":\"E2E\",\"tags\":\"ci,bio-e2e\"}",
                   resp, sizeof(resp)) == 201);
 
         // 5. QR SVG (including themed QR), Link Inspector, Redirect & 1-Click Burn limit
@@ -237,7 +237,7 @@ int main(void) {
         // 6. Admin edit link to increase max_clicks and re-test redirect
         CHECK(send_http_request(
                   port, "PUT", "/api/admin/links/e2e-slug", admin_key,
-                  "{\"url\":\"https://example.test/landing-v2\",\"max_clicks\":5,\"ttl_hours\":-1,\"is_active\":true,\"tags\":\"ci,e2e\"}",
+                  "{\"url\":\"https://example.test/landing-v2\",\"max_clicks\":5,\"ttl_hours\":-1,\"is_active\":true,\"tags\":\"ci,bio-e2e\"}",
                   resp, sizeof(resp)) == 200);
         CHECK(send_http_request(port, "GET", "/e2e-slug", NULL, NULL, resp, sizeof(resp)) == 302);
         CHECK(strstr(resp, "Location: https://example.test/landing-v2") != NULL);
@@ -270,7 +270,7 @@ int main(void) {
         CHECK(send_http_request(port, "GET", "/api/admin/system", admin_key, NULL, resp, sizeof(resp)) == 200);
         CHECK(strstr(resp, "\"sqlite_version\"") != NULL);
         CHECK(send_http_request(port, "GET", "/api/admin/backup.json", admin_key, NULL, resp, sizeof(resp)) == 200);
-        CHECK(strstr(resp, "\"c.micutu.com-snapshot-v1\"") != NULL);
+        CHECK(strstr(resp, "\"c.micutu.com-snapshot-v2\"") != NULL);
         CHECK(send_http_request(
                   port, "POST", "/api/admin/restore", admin_key,
                   "{\"links\":[{\"slug\":\"restored-e2e\",\"url\":\"https://example.test/restored\"}]}",
@@ -305,6 +305,22 @@ int main(void) {
         // 10. Query parameter passthrough / forwarding
         CHECK(send_http_request(port, "GET", "/restored-e2e?utm_source=twitter&promo=50", NULL, NULL, resp, sizeof(resp)) == 302);
         CHECK(strstr(resp, "Location: https://example.test/restored?utm_source=twitter&promo=50") != NULL);
+
+        // Regression: forwarded values are encoded again and cannot add parameters
+        CHECK(send_http_request(port, "GET", "/restored-e2e?q=a%26role%3Dadmin&s=hello%20world", NULL, NULL, resp, sizeof(resp)) == 302);
+        CHECK(strstr(resp, "Location: https://example.test/restored?q=a%26role%3Dadmin&s=hello%20world") != NULL);
+
+        // Bulk reports every failure in place, and PUT keeps the fields it does not mention
+        CHECK(send_http_request(port, "POST", "/api/bulk/shorten", creator_token,
+                                "{\"links\":[{\"url\":\"ftp://nope\"},{\"url\":\"https://example.test/b3\",\"mobile_url\":\"https://m.example.test/\",\"custom_slug\":\"bulk-3\"}]}",
+                                resp, sizeof(resp)) == 201);
+        CHECK(strstr(resp, "\"failed\":1") != NULL && strstr(resp, "\"error\":") != NULL);
+        CHECK(send_http_request(port, "PUT", "/api/admin/links/bulk-3", admin_key,
+                                "{\"url\":\"https://example.test/b3\",\"title\":\"\xC8\x98tiri\"}", resp, sizeof(resp)) == 200);
+        CHECK(send_http_request(port, "GET", "/api/admin/links?q=bulk-3", admin_key, NULL, resp, sizeof(resp)) == 200);
+        CHECK(strstr(resp, "https://m.example.test/") != NULL);
+        CHECK(send_http_request(port, "GET", "/inspect/bulk-3", NULL, NULL, resp, sizeof(resp)) == 200);
+        CHECK(strstr(resp, "\xC8\x98tiri") != NULL);
 
         // 11. Domain Blacklist: Admin API, Rejection on Creation, and Live Redirect Blocking
         CHECK(send_http_request(port, "POST", "/api/admin/blacklist", admin_key,

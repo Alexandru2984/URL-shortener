@@ -41,6 +41,8 @@ static long get_uptime_seconds(void) {
 #define MAX_TITLE_LEN 160U
 #define MAX_TAGS_LEN 128U
 #define MAX_REQUEST_BODY 8192U
+#define MAX_BULK_BODY (64U * 1024U)
+#define MAX_RESTORE_BODY (8U * 1024U * 1024U)
 #define MAX_TTL_HOURS 8760
 #define MAX_CLICKS_LIMIT 1000000
 #define MAX_FULL_URL_LEN 512U
@@ -73,6 +75,7 @@ const char *g_base_url = "https://c.micutu.com";
 struct connection_info_struct {
     char *data;
     size_t data_len;
+    size_t body_limit;
     int body_too_large;
 };
 
@@ -242,21 +245,19 @@ static int check_admin_api_key(struct MHD_Connection *connection) {
     return CRYPTO_memcmp(g_api_key, provided, expected_len) == 0;
 }
 
+static const char *request_credential(struct MHD_Connection *connection) {
+    const char *key = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "X-API-Key");
+    return key ? key : MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "X-Creator-Token");
+}
+
 static int check_create_permission(struct MHD_Connection *connection,
                                    char *actor_out, size_t actor_len) {
     if (check_admin_api_key(connection)) {
-        if (actor_out && actor_len > 0) snprintf(actor_out, actor_len, "%s", "admin");
+        snprintf(actor_out, actor_len, "%s", "admin");
         return 1;
     }
-
-    const char *provided = MHD_lookup_connection_value(
-        connection, MHD_HEADER_KIND, "X-API-Key");
-    if (!provided) {
-        provided = MHD_lookup_connection_value(
-            connection, MHD_HEADER_KIND, "X-Creator-Token");
-    }
-    if (!provided) return 0;
-    return verify_creator_token(provided, actor_out, actor_len);
+    const char *credential = request_credential(connection);
+    return credential && verify_creator_token(credential, actor_out, actor_len);
 }
 
 // Every rejected credential goes through here: failures are throttled per client and
@@ -390,11 +391,7 @@ static int get_optional_string(cJSON *json, const char *key, size_t max_len,
     if (!cJSON_IsString(item) || !item->valuestring) return -1;
 
     size_t len = strnlen(item->valuestring, max_len + 1U);
-    if (len > max_len) return -1;
-    for (size_t i = 0; i < len; i++) {
-        unsigned char c = (unsigned char)item->valuestring[i];
-        if (c < 0x20U || c == 0x7fU) return -1;
-    }
+    if (len > max_len || !is_valid_text(item->valuestring)) return -1;
     if (len > 0) *out_val = item->valuestring;
     return 0;
 }
@@ -455,37 +452,162 @@ struct query_builder {
     size_t len;
 };
 
+// MHD hands over decoded values, so they are encoded again before they reach the
+// destination URL. Copying them raw would let "?q=a%26role%3Dadmin" add a parameter.
+static int append_query_component(struct query_builder *qb, const char *text) {
+    static const char hex[] = "0123456789ABCDEF";
+    for (; *text; text++) {
+        unsigned char c = (unsigned char)*text;
+        int plain = isalnum(c) || strchr("-_.~", c) != NULL;
+        if (qb->len + 4U >= sizeof(qb->buf)) return -1;
+        if (plain) {
+            qb->buf[qb->len++] = (char)c;
+        } else {
+            qb->buf[qb->len++] = '%';
+            qb->buf[qb->len++] = hex[c >> 4U];
+            qb->buf[qb->len++] = hex[c & 0x0fU];
+        }
+    }
+    qb->buf[qb->len] = '\0';
+    return 0;
+}
+
 static enum MHD_Result collect_incoming_query_cb(void *cls, enum MHD_ValueKind kind,
                                                  const char *key, const char *value) {
     (void)kind;
     struct query_builder *qb = (struct query_builder *)cls;
-    if (!key || !key[0]) return MHD_YES;
-    if (strcmp(key, "direct") == 0) return MHD_YES;
+    if (!key || !key[0] || strcmp(key, "direct") == 0) return MHD_YES;
 
+    size_t rollback = qb->len;
+    int ok = 1;
     if (qb->len > 0) {
-        if (qb->len + 1U >= sizeof(qb->buf)) return MHD_NO;
-        qb->buf[qb->len++] = '&';
-        qb->buf[qb->len] = '\0';
+        ok = qb->len + 1U < sizeof(qb->buf);
+        if (ok) qb->buf[qb->len++] = '&';
     }
-
-    size_t klen = strlen(key);
-    size_t vlen = value ? strlen(value) : 0U;
-    if (qb->len + klen + (value ? 1U + vlen : 0U) >= sizeof(qb->buf)) return MHD_NO;
-
-    memcpy(qb->buf + qb->len, key, klen);
-    qb->len += klen;
-    if (value) {
-        qb->buf[qb->len++] = '=';
-        memcpy(qb->buf + qb->len, value, vlen);
-        qb->len += vlen;
+    ok = ok && append_query_component(qb, key) == 0;
+    if (ok && value) {
+        ok = qb->len + 1U < sizeof(qb->buf);
+        if (ok) qb->buf[qb->len++] = '=';
+        ok = ok && append_query_component(qb, value) == 0;
     }
+    if (!ok) qb->len = rollback; // drop a parameter that does not fit, never truncate it
     qb->buf[qb->len] = '\0';
-    return MHD_YES;
+    return ok ? MHD_YES : MHD_NO;
+}
+
+struct link_request {
+    struct link_options opts;
+    char url[MAX_URL_BUFFER];
+    char geo_country[4];
+};
+
+static int json_flag(const cJSON *json, const char *key, int fallback) {
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(json, key);
+    if (cJSON_IsBool(item)) return cJSON_IsTrue(item) ? 1 : 0;
+    if (cJSON_IsNumber(item)) return item->valueint != 0;
+    return fallback;
+}
+
+// Reads an optional destination. Returns NULL when absent or valid, otherwise an error.
+static const char *parse_destination(cJSON *json, const char *key, const char **out) {
+    if (get_optional_string(json, key, MAX_URL_LEN, out) != 0) return "Destination URLs must be text under 2048 characters";
+    if (!*out) return NULL;
+    if (!is_safe_redirect_url(*out, g_base_url, MAX_URL_LEN)) return "Every destination must be a public HTTP or HTTPS URL";
+    if (is_domain_blacklisted(*out)) return "Destination domain is blocked by security blacklist";
+    return NULL;
+}
+
+// Single validation path for POST /shorten and every item of a bulk request.
+// Returns NULL on success or a message that is safe to show to the client.
+static const char *parse_link_request(cJSON *json, struct link_request *out) {
+    memset(out, 0, sizeof(*out));
+    struct link_options *opts = &out->opts;
+
+    const char *target = NULL;
+    const char *error = parse_destination(json, "url", &target);
+    if (error) return error;
+    if (!target) return "A valid public HTTP or HTTPS URL is required";
+
+    const char *utm_source = NULL;
+    const char *utm_medium = NULL;
+    const char *utm_campaign = NULL;
+    if (get_optional_string(json, "utm_source", 64U, &utm_source) != 0 ||
+        get_optional_string(json, "utm_medium", 64U, &utm_medium) != 0 ||
+        get_optional_string(json, "utm_campaign", 64U, &utm_campaign) != 0 ||
+        append_utm_params(target, utm_source, utm_medium, utm_campaign, out->url, sizeof(out->url)) != 0 ||
+        !is_safe_redirect_url(out->url, g_base_url, MAX_URL_LEN)) {
+        return "UTM parameters are invalid or make the URL too long";
+    }
+
+    if (get_optional_int_range(json, "ttl_hours", 0, MAX_TTL_HOURS, 0, &opts->ttl_hours) != 0) return "ttl_hours must be a whole number from 0 to 8760";
+    if (get_optional_int_range(json, "max_clicks", 0, MAX_CLICKS_LIMIT, 0, &opts->max_clicks) != 0) return "max_clicks must be between 0 and 1000000";
+    if (get_optional_int_range(json, "activates_in_hours", 0, MAX_TTL_HOURS, 0, &opts->activates_in_hours) != 0) return "activates_in_hours must be between 0 and 8760";
+    if (get_optional_string(json, "password", MAX_PASSWORD_LEN, &opts->password) != 0) return "Password is too long or invalid";
+    if (get_optional_string(json, "title", MAX_TITLE_LEN, &opts->title) != 0) return "Title is too long or invalid";
+    if (get_optional_string(json, "tags", MAX_TAGS_LEN, &opts->tags) != 0 ||
+        !is_valid_tag_list(opts->tags, MAX_TAGS_LEN)) return "Tags must be comma-separated alphanumeric labels";
+
+    if ((error = parse_destination(json, "mobile_url", &opts->mobile_url)) != NULL ||
+        (error = parse_destination(json, "alt_url", &opts->alt_url)) != NULL ||
+        (error = parse_destination(json, "geo_url", &opts->geo_url)) != NULL ||
+        (error = parse_destination(json, "time_url", &opts->time_url)) != NULL) return error;
+
+    if (get_optional_int_range(json, "alt_weight", 0, 99, 0, &opts->alt_weight) != 0) return "alt_weight must be an integer between 0 and 99";
+    if (get_optional_int_range(json, "redirect_code", 301, 308, 302, &opts->redirect_code) != 0 ||
+        (opts->redirect_code != 301 && opts->redirect_code != 302 &&
+         opts->redirect_code != 307 && opts->redirect_code != 308)) return "redirect_code must be 301, 302, 307, or 308";
+
+    const char *country = NULL;
+    if (get_optional_string(json, "geo_country", 2U, &country) != 0) return "geo_country must be a 2-letter ISO country code";
+    if (country) {
+        sanitize_country_code(country, out->geo_country, sizeof(out->geo_country));
+        if (strcmp(out->geo_country, "XX") == 0) return "geo_country must be a valid 2-letter ISO country code";
+        opts->geo_country = out->geo_country;
+    }
+
+    if (get_optional_int_range(json, "time_start_hour", -1, 23, -1, &opts->time_start_hour) != 0 ||
+        get_optional_int_range(json, "time_end_hour", -1, 23, -1, &opts->time_end_hour) != 0) return "time_start_hour and time_end_hour must be UTC hours between 0 and 23";
+    if (opts->time_url && (opts->time_start_hour < 0 || opts->time_end_hour < 0 ||
+                           opts->time_start_hour == opts->time_end_hour)) return "time_url needs two different UTC hours (0-23)";
+
+    opts->interstitial = json_flag(json, "interstitial", 0);
+    opts->forward_query = json_flag(json, "forward_query", 1);
+    opts->stats_private = json_flag(json, "stats_private", 0);
+    return NULL;
+}
+
+// Stores a parsed link under a custom or generated slug. Returns NULL on success;
+// otherwise sets the HTTP status and returns the message.
+static const char *store_link(cJSON *json, const struct link_request *request,
+                              char slug[MAX_SLUG_LEN], unsigned int *status_out) {
+    const cJSON *custom = cJSON_GetObjectItemCaseSensitive(json, "custom_slug");
+    int is_custom = cJSON_IsString(custom) && custom->valuestring && custom->valuestring[0] != '\0';
+    *status_out = MHD_HTTP_BAD_REQUEST;
+    if (is_custom) {
+        if (strnlen(custom->valuestring, 129U) > 128U) return "Custom slug is too long";
+        slugify(custom->valuestring, slug, (int)MAX_SLUG_LEN);
+        if (!is_valid_slug(slug, MAX_SLUG_LENGTH) || is_reserved_slug(slug)) return "Custom slug is invalid or reserved";
+    }
+
+    int hashes_password = request->opts.password != NULL;
+    if (hashes_password && kdf_slot_acquire() != 0) {
+        *status_out = MHD_HTTP_SERVICE_UNAVAILABLE;
+        return "Busy hashing passwords. Try again in a moment.";
+    }
+    int result = -1;
+    for (int attempt = 0; attempt < (is_custom ? 1 : 5) && result != 0; attempt++) {
+        if (!is_custom && generate_random_slug(slug, 8U) != 0) break;
+        result = insert_link_ex(slug, request->url, &request->opts);
+    }
+    if (hashes_password) kdf_slot_release();
+    if (result == 0) return NULL;
+    *status_out = MHD_HTTP_CONFLICT;
+    return is_custom ? "Custom slug already exists" : "Could not allocate a unique slug";
 }
 
 static int handle_shorten(struct MHD_Connection *connection, const char *client_ip,
                           cJSON *json) {
-    char actor[64];
+    char actor[96];
     if (!check_create_permission(connection, actor, sizeof(actor))) {
         return reject_credentials(connection, client_ip, "restricted");
     }
@@ -493,172 +615,47 @@ static int handle_shorten(struct MHD_Connection *connection, const char *client_
         return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
     }
 
+    // Keys are scoped to the credential: one token can neither probe nor replay the
+    // requests of another.
     const char *idemp_header = MHD_lookup_connection_value(
         connection, MHD_HEADER_KIND, "Idempotency-Key");
+    char idempotency_key[96] = {0};
     if (idemp_header && idemp_header[0]) {
         if (!is_valid_idempotency_key(idemp_header, 64U)) {
             return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid Idempotency-Key header");
         }
+        char credential_hash[65];
+        const char *credential = request_credential(connection);
+        if (!credential || hash_api_token(credential, credential_hash, sizeof(credential_hash)) != 0) {
+            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "Could not process the Idempotency-Key");
+        }
+        snprintf(idempotency_key, sizeof(idempotency_key), "%.16s:%s", credential_hash, idemp_header);
         char existing_slug[MAX_SLUG_LEN];
-        if (find_slug_by_idempotency_key(idemp_header, existing_slug, sizeof(existing_slug)) == 0) {
+        if (find_slug_by_idempotency_key(idempotency_key, existing_slug, sizeof(existing_slug)) == 0) {
             return send_short_link_created_json(connection, MHD_HTTP_OK, existing_slug, 1);
         }
     }
 
-    cJSON *target_url = cJSON_GetObjectItemCaseSensitive(json, "url");
-    cJSON *custom_slug = cJSON_GetObjectItemCaseSensitive(json, "custom_slug");
-    if (!cJSON_IsString(target_url) || !target_url->valuestring ||
-        !is_safe_redirect_url(target_url->valuestring, g_base_url, MAX_URL_LEN)) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST,
-                          "A valid public HTTP or HTTPS URL is required");
-    }
-    if (is_domain_blacklisted(target_url->valuestring)) {
-        (void)record_audit_event("blacklist.rejected", actor, target_url->valuestring, client_ip, "Blocked short link for blacklisted domain");
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Destination domain is blocked by security blacklist");
-    }
-
-    const char *utm_source = NULL;
-    const char *utm_medium = NULL;
-    const char *utm_campaign = NULL;
-    if (get_optional_string(json, "utm_source", 64U, &utm_source) != 0 ||
-        get_optional_string(json, "utm_medium", 64U, &utm_medium) != 0 ||
-        get_optional_string(json, "utm_campaign", 64U, &utm_campaign) != 0) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid UTM parameters");
-    }
-
-    char final_url[MAX_URL_BUFFER];
-    if (append_utm_params(target_url->valuestring, utm_source, utm_medium, utm_campaign,
-                          final_url, sizeof(final_url)) != 0 ||
-        !is_safe_redirect_url(final_url, g_base_url, MAX_URL_LEN)) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Resulting URL with UTM parameters is invalid or too long");
-    }
-
-    struct link_options opts;
-    memset(&opts, 0, sizeof(opts));
-    opts.idempotency_key = (idemp_header && idemp_header[0]) ? idemp_header : NULL;
-
-    if (get_optional_int_range(json, "ttl_hours", 0, MAX_TTL_HOURS, 0, &opts.ttl_hours) != 0) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "ttl_hours must be a whole number from 0 to 8760");
-    }
-    if (get_optional_int_range(json, "max_clicks", 0, MAX_CLICKS_LIMIT, 0, &opts.max_clicks) != 0) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "max_clicks must be between 0 and 1000000");
-    }
-    if (get_optional_int_range(json, "activates_in_hours", 0, MAX_TTL_HOURS, 0, &opts.activates_in_hours) != 0) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "activates_in_hours must be between 0 and 8760");
-    }
-    if (get_optional_string(json, "password", MAX_PASSWORD_LEN, &opts.password) != 0) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Password is too long or invalid");
-    }
-    if (get_optional_string(json, "title", MAX_TITLE_LEN, &opts.title) != 0) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Title is too long or invalid");
-    }
-    if (get_optional_string(json, "tags", MAX_TAGS_LEN, &opts.tags) != 0 ||
-        !is_valid_tag_list(opts.tags, MAX_TAGS_LEN)) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Tags must be comma-separated alphanumeric labels");
-    }
-    if (get_optional_string(json, "mobile_url", MAX_URL_LEN, &opts.mobile_url) != 0 ||
-        (opts.mobile_url && !is_safe_redirect_url(opts.mobile_url, g_base_url, MAX_URL_LEN))) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "mobile_url must be a valid public HTTP or HTTPS URL");
-    }
-    if (get_optional_string(json, "alt_url", MAX_URL_LEN, &opts.alt_url) != 0 ||
-        (opts.alt_url && !is_safe_redirect_url(opts.alt_url, g_base_url, MAX_URL_LEN))) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "alt_url must be a valid public HTTP or HTTPS URL");
-    }
-    if (get_optional_int_range(json, "alt_weight", 0, 99, 0, &opts.alt_weight) != 0) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "alt_weight must be an integer between 0 and 99");
-    }
-    if (get_optional_int_range(json, "redirect_code", 301, 308, 302, &opts.redirect_code) != 0 ||
-        (opts.redirect_code != 301 && opts.redirect_code != 302 &&
-         opts.redirect_code != 307 && opts.redirect_code != 308)) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "redirect_code must be 301, 302, 307, or 308");
-    }
-    if (get_optional_string(json, "geo_country", 4U, &opts.geo_country) != 0) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "geo_country must be a 2-letter ISO country code");
-    }
-    char clean_geo[4] = {0};
-    if (opts.geo_country && opts.geo_country[0]) {
-        sanitize_country_code(opts.geo_country, clean_geo, sizeof(clean_geo));
-        if (strcmp(clean_geo, "XX") == 0) {
-            return send_error(connection, MHD_HTTP_BAD_REQUEST, "geo_country must be a valid 2-letter ISO country code");
-        }
-        opts.geo_country = clean_geo;
-    }
-    if (get_optional_string(json, "geo_url", MAX_URL_LEN, &opts.geo_url) != 0 ||
-        (opts.geo_url && !is_safe_redirect_url(opts.geo_url, g_base_url, MAX_URL_LEN))) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "geo_url must be a valid public HTTP or HTTPS URL");
-    }
-    if (opts.mobile_url && is_domain_blacklisted(opts.mobile_url)) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Mobile destination domain is blocked by security blacklist");
-    }
-    if (opts.alt_url && is_domain_blacklisted(opts.alt_url)) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "A/B alternate domain is blocked by security blacklist");
-    }
-    if (opts.geo_url && is_domain_blacklisted(opts.geo_url)) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Geo-targeted domain is blocked by security blacklist");
-    }
-    if (get_optional_int_range(json, "time_start_hour", -1, 23, -1, &opts.time_start_hour) != 0 ||
-        get_optional_int_range(json, "time_end_hour", -1, 23, -1, &opts.time_end_hour) != 0) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "time_start_hour and time_end_hour must be UTC hours between 0 and 23");
-    }
-    if (get_optional_string(json, "time_url", MAX_URL_LEN, &opts.time_url) != 0 ||
-        (opts.time_url && !is_safe_redirect_url(opts.time_url, g_base_url, MAX_URL_LEN))) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "time_url must be a valid public HTTP or HTTPS URL");
-    }
-    if (opts.time_url && opts.time_url[0]) {
-        if (opts.time_start_hour < 0 || opts.time_end_hour < 0 || opts.time_start_hour == opts.time_end_hour) {
-            return send_error(connection, MHD_HTTP_BAD_REQUEST, "time_start_hour and time_end_hour must be distinct UTC hours (0-23) when time_url is set");
-        }
-        if (is_domain_blacklisted(opts.time_url)) {
-            return send_error(connection, MHD_HTTP_BAD_REQUEST, "Time-window destination domain is blocked by security blacklist");
-        }
-    }
-    const cJSON *inter_item = cJSON_GetObjectItemCaseSensitive(json, "interstitial");
-    opts.interstitial = (inter_item && (cJSON_IsTrue(inter_item) || (cJSON_IsNumber(inter_item) && inter_item->valueint != 0))) ? 1 : 0;
-    const cJSON *fwd_item = cJSON_GetObjectItemCaseSensitive(json, "forward_query");
-    opts.forward_query = (fwd_item && (cJSON_IsFalse(fwd_item) || (cJSON_IsNumber(fwd_item) && fwd_item->valueint == 0))) ? 0 : 1;
+    struct link_request request;
+    const char *error = parse_link_request(json, &request);
+    if (error) return send_error(connection, MHD_HTTP_BAD_REQUEST, error);
+    request.opts.idempotency_key = idempotency_key;
 
     char slug[MAX_SLUG_LEN];
-    int custom_slug_requested = cJSON_IsString(custom_slug) && custom_slug->valuestring &&
-                                custom_slug->valuestring[0] != '\0';
-    if (custom_slug_requested) {
-        size_t input_len = strnlen(custom_slug->valuestring, 129U);
-        if (input_len > 128U) {
-            return send_error(connection, MHD_HTTP_BAD_REQUEST, "Custom slug is too long");
-        }
-        slugify(custom_slug->valuestring, slug, (int)sizeof(slug));
-        if (!is_valid_slug(slug, MAX_SLUG_LENGTH) || is_reserved_slug(slug)) {
-            return send_error(connection, MHD_HTTP_BAD_REQUEST, "Custom slug is invalid or reserved");
-        }
-    }
+    unsigned int status = MHD_HTTP_BAD_REQUEST;
+    error = store_link(json, &request, slug, &status);
+    if (error) return send_error(connection, status, error);
 
-    if (opts.password && kdf_slot_acquire() != 0) return send_busy(connection);
-    int insert_result = -1;
-    int attempts = custom_slug_requested ? 1 : 5;
-    for (int attempt = 0; attempt < attempts; attempt++) {
-        if (!custom_slug_requested && generate_random_slug(slug, 8U) != 0) {
-            if (opts.password) kdf_slot_release();
-            log_error("Secure random generator failed while creating a slug");
-            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "Could not allocate a secure slug");
-        }
-        insert_result = insert_link_ex(slug, final_url, &opts);
-        if (insert_result == 0) break;
-    }
-    if (opts.password) kdf_slot_release();
-    if (insert_result != 0) {
-        return send_error(connection, MHD_HTTP_CONFLICT,
-                          custom_slug_requested ? "Custom slug already exists" : "Could not allocate a unique slug");
-    }
-
-    (void)record_audit_event("link.create", actor, slug, client_ip, final_url);
+    (void)record_audit_event("link.create", actor, slug, client_ip, request.url);
     log_message("Created short link: %s (by %s)", slug, actor);
     return send_short_link_created_json(connection, MHD_HTTP_CREATED, slug, 0);
 }
 
 static int handle_bulk_shorten(struct MHD_Connection *connection, const char *client_ip,
                                cJSON *json) {
-    char actor[64];
+    char actor[96];
     if (!check_create_permission(connection, actor, sizeof(actor))) {
-        return reject_credentials(connection, client_ip, "restricted");
+        return reject_credentials(connection, client_ip, "/api/bulk/shorten");
     }
     if (scoped_rate_limit("create", client_ip, CREATE_RATE_LIMIT) != 0) {
         return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -670,75 +667,48 @@ static int handle_bulk_shorten(struct MHD_Connection *connection, const char *cl
         return send_error(connection, MHD_HTTP_BAD_REQUEST, "Provide a 'links' array with 1 to 25 items");
     }
 
-    cJSON *res_root = cJSON_CreateObject();
-    cJSON *created_arr = cJSON_CreateArray();
-    if (!res_root || !created_arr) {
-        cJSON_Delete(res_root);
-        cJSON_Delete(created_arr);
-        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "Memory error");
-    }
-
+    cJSON *root = cJSON_CreateObject();
+    cJSON *results = cJSON_AddArrayToObject(root, "results");
+    int created = 0;
     cJSON *entry = NULL;
+    // Every input gets a result in the same position, so no failure goes unnoticed.
     cJSON_ArrayForEach(entry, items) {
-        if (!cJSON_IsObject(entry)) continue;
-        cJSON *u = cJSON_GetObjectItemCaseSensitive(entry, "url");
-        if (!cJSON_IsString(u) || !u->valuestring ||
-            !is_safe_redirect_url(u->valuestring, g_base_url, MAX_URL_LEN) ||
-            is_domain_blacklisted(u->valuestring)) {
-            continue;
-        }
-        struct link_options opts;
-        memset(&opts, 0, sizeof(opts));
-        (void)get_optional_string(entry, "title", MAX_TITLE_LEN, &opts.title);
-        if (get_optional_string(entry, "tags", MAX_TAGS_LEN, &opts.tags) != 0 ||
-            !is_valid_tag_list(opts.tags, MAX_TAGS_LEN)) {
-            opts.tags = NULL;
-        }
-        (void)get_optional_int_range(entry, "ttl_hours", 0, MAX_TTL_HOURS, 0, &opts.ttl_hours);
-        (void)get_optional_int_range(entry, "max_clicks", 0, MAX_CLICKS_LIMIT, 0, &opts.max_clicks);
-
+        struct link_request request;
         char slug[MAX_SLUG_LEN];
-        int ok = -1;
-        cJSON *cslug = cJSON_GetObjectItemCaseSensitive(entry, "custom_slug");
-        if (cJSON_IsString(cslug) && cslug->valuestring && cslug->valuestring[0]) {
-            slugify(cslug->valuestring, slug, (int)sizeof(slug));
-            if (is_valid_slug(slug, MAX_SLUG_LENGTH) && !is_reserved_slug(slug)) {
-                ok = insert_link_ex(slug, u->valuestring, &opts);
-            }
+        unsigned int status = MHD_HTTP_BAD_REQUEST;
+        const char *error = !cJSON_IsObject(entry) ? "Each link must be an object"
+                                                   : parse_link_request(entry, &request);
+        if (!error && request.opts.password) error = "Passwords are not supported in bulk requests";
+        if (!error) error = store_link(entry, &request, slug, &status);
+
+        cJSON *item = cJSON_CreateObject();
+        const char *input_url = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(entry, "url"));
+        cJSON_AddStringToObject(item, "url", input_url && is_valid_text(input_url) ? input_url : "");
+        if (error) {
+            cJSON_AddStringToObject(item, "error", error);
         } else {
-            for (int a = 0; a < 5; a++) {
-                if (generate_random_slug(slug, 8U) == 0 &&
-                    insert_link_ex(slug, u->valuestring, &opts) == 0) {
-                    ok = 0;
-                    break;
-                }
-            }
-        }
-        if (ok == 0) {
             char short_url[MAX_FULL_URL_LEN];
             char qr_url[MAX_FULL_URL_LEN];
             snprintf(short_url, sizeof(short_url), "%s/%s", g_base_url, slug);
             snprintf(qr_url, sizeof(qr_url), "%s/qr/%s.svg", g_base_url, slug);
-            cJSON *item_out = cJSON_CreateObject();
-            if (item_out) {
-                cJSON_AddStringToObject(item_out, "slug", slug);
-                cJSON_AddStringToObject(item_out, "url", u->valuestring);
-                cJSON_AddStringToObject(item_out, "short_url", short_url);
-                cJSON_AddStringToObject(item_out, "qr_url", qr_url);
-                cJSON_AddItemToArray(created_arr, item_out);
-            }
+            cJSON_AddStringToObject(item, "slug", slug);
+            cJSON_AddStringToObject(item, "short_url", short_url);
+            cJSON_AddStringToObject(item, "qr_url", qr_url);
+            created++;
         }
+        if (!cJSON_AddItemToArray(results, item)) cJSON_Delete(item);
     }
 
-    int created_count = cJSON_GetArraySize(created_arr);
-    cJSON_AddNumberToObject(res_root, "created", created_count);
-    cJSON_AddItemToObject(res_root, "results", created_arr);
-    char *out_str = cJSON_PrintUnformatted(res_root);
-    cJSON_Delete(res_root);
-    if (!out_str) return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "Memory error");
-    (void)record_audit_event("link.bulk_create", actor, "batch", client_ip, "Bulk link creation");
-    int ret = send_json_response(connection, MHD_HTTP_CREATED, out_str);
-    free(out_str);
+    cJSON_AddNumberToObject(root, "created", created);
+    cJSON_AddNumberToObject(root, "failed", count - created);
+    char *text = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!text) return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "Memory error");
+    char details[64];
+    snprintf(details, sizeof(details), "created=%d failed=%d", created, count - created);
+    (void)record_audit_event("link.bulk_create", actor, "batch", client_ip, details);
+    int ret = send_json_response(connection, created > 0 ? MHD_HTTP_CREATED : MHD_HTTP_BAD_REQUEST, text);
+    free(text);
     return ret;
 }
 
@@ -801,6 +771,62 @@ static int handle_unlock(struct MHD_Connection *connection, const char *client_i
     return ret;
 }
 
+static int json_has(const cJSON *json, const char *key) {
+    return cJSON_GetObjectItemCaseSensitive(json, key) != NULL;
+}
+
+// Reads the fields present in the body. Absent fields are left untouched.
+static const char *parse_link_update(cJSON *json, struct link_update *out, char geo_country[4]) {
+    memset(out, 0, sizeof(*out));
+    const char *error = NULL;
+    if ((error = parse_destination(json, "url", &out->url)) != NULL ||
+        (error = parse_destination(json, "mobile_url", &out->mobile_url)) != NULL ||
+        (error = parse_destination(json, "alt_url", &out->alt_url)) != NULL ||
+        (error = parse_destination(json, "geo_url", &out->geo_url)) != NULL) return error;
+    if (get_optional_string(json, "title", MAX_TITLE_LEN, &out->title) != 0) return "Title is too long or invalid";
+    if (get_optional_string(json, "tags", MAX_TAGS_LEN, &out->tags) != 0 ||
+        !is_valid_tag_list(out->tags, MAX_TAGS_LEN)) return "Tags must be comma-separated alphanumeric labels";
+    if (get_optional_int_range(json, "ttl_hours", -1, MAX_TTL_HOURS, -1, &out->ttl_hours) != 0) return "ttl_hours must be a whole number from -1 to 8760";
+    if (get_optional_int_range(json, "max_clicks", 0, MAX_CLICKS_LIMIT, -1, &out->max_clicks) != 0) return "max_clicks must be between 0 and 1000000";
+    if (get_optional_string(json, "password", MAX_PASSWORD_LEN, &out->password) != 0) return "Password is too long or invalid";
+    const cJSON *password = cJSON_GetObjectItemCaseSensitive(json, "password");
+    out->set_password = password != NULL && !cJSON_IsNull(password);
+
+    out->set_title = json_has(json, "title");
+    out->set_tags = json_has(json, "tags");
+    out->set_mobile_url = json_has(json, "mobile_url");
+    out->set_alt = json_has(json, "alt_url");
+    if (get_optional_int_range(json, "alt_weight", 0, 99, 50, &out->alt_weight) != 0) return "alt_weight must be an integer between 0 and 99";
+    if (out->alt_weight == 0) out->alt_url = NULL;
+
+    out->set_geo = json_has(json, "geo_url");
+    if (out->geo_url) {
+        sanitize_country_code(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(json, "geo_country")), geo_country, 4U);
+        if (strcmp(geo_country, "XX") == 0) return "geo_country must be a valid 2-letter ISO country code";
+        out->geo_country = geo_country;
+    }
+
+    const cJSON *active = cJSON_GetObjectItemCaseSensitive(json, "is_active");
+    if (active && !cJSON_IsBool(active) && !cJSON_IsNumber(active)) return "Invalid is_active flag";
+    out->is_active = json_flag(json, "is_active", -1);
+    out->interstitial = json_flag(json, "interstitial", -1);
+    out->stats_private = json_flag(json, "stats_private", -1);
+    return NULL;
+}
+
+static const char *apply_link_update(const char *slug, const struct link_update *update,
+                                     unsigned int *status_out) {
+    int hashes_password = update->set_password && update->password;
+    if (hashes_password && kdf_slot_acquire() != 0) {
+        *status_out = MHD_HTTP_SERVICE_UNAVAILABLE;
+        return "Busy hashing passwords. Try again in a moment.";
+    }
+    int result = update_link_ex(slug, update);
+    if (hashes_password) kdf_slot_release();
+    *status_out = result == 0 ? MHD_HTTP_OK : MHD_HTTP_NOT_FOUND;
+    return result == 0 ? NULL : "Link not found";
+}
+
 static int handle_admin_update_link(struct MHD_Connection *connection, const char *client_ip,
                                     const char *slug, cJSON *json) {
     if (!check_admin_api_key(connection)) {
@@ -813,61 +839,23 @@ static int handle_admin_update_link(struct MHD_Connection *connection, const cha
         return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid slug");
     }
 
-    cJSON *target_url = cJSON_GetObjectItemCaseSensitive(json, "url");
-    if (!cJSON_IsString(target_url) || !target_url->valuestring ||
-        !is_safe_redirect_url(target_url->valuestring, g_base_url, MAX_URL_LEN)) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "A valid public HTTP or HTTPS URL is required");
-    }
-    if (is_domain_blacklisted(target_url->valuestring)) {
-        (void)record_audit_event("blacklist.rejected", "admin", slug, client_ip, "Blocked link update to blacklisted domain");
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Destination domain is blocked by security blacklist");
-    }
+    struct link_update update;
+    char geo_country[4];
+    const char *error = parse_link_update(json, &update, geo_country);
+    if (error) return send_error(connection, MHD_HTTP_BAD_REQUEST, error);
+    if (!update.url) return send_error(connection, MHD_HTTP_BAD_REQUEST, "A valid public HTTP or HTTPS URL is required");
 
-    const char *title = NULL;
-    const char *tags = NULL;
-    if (get_optional_string(json, "title", MAX_TITLE_LEN, &title) != 0) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid title");
-    }
-    if (get_optional_string(json, "tags", MAX_TAGS_LEN, &tags) != 0 ||
-        !is_valid_tag_list(tags, MAX_TAGS_LEN)) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid tags");
-    }
+    // PUT has always replaced these fields, so a missing one still means "clear it".
+    update.set_title = 1;
+    update.set_tags = 1;
+    if (update.max_clicks < 0) update.max_clicks = 0;
+    if (update.is_active < 0) update.is_active = 1;
 
-    int ttl_hours = -1;
-    int max_clicks = 0;
-    if (get_optional_int_range(json, "ttl_hours", -1, MAX_TTL_HOURS, -1, &ttl_hours) != 0 ||
-        get_optional_int_range(json, "max_clicks", 0, MAX_CLICKS_LIMIT, 0, &max_clicks) != 0) {
-        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid ttl_hours or max_clicks");
-    }
+    unsigned int status = MHD_HTTP_OK;
+    error = apply_link_update(slug, &update, &status);
+    if (error) return send_error(connection, status, error);
 
-    int is_active = 1;
-    cJSON *active_item = cJSON_GetObjectItemCaseSensitive(json, "is_active");
-    if (active_item) {
-        if (cJSON_IsBool(active_item)) is_active = cJSON_IsTrue(active_item) ? 1 : 0;
-        else if (cJSON_IsNumber(active_item)) is_active = active_item->valueint ? 1 : 0;
-        else return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid is_active flag");
-    }
-
-    const char *new_password = NULL;
-    cJSON *pwd_item = cJSON_GetObjectItemCaseSensitive(json, "password");
-    if (pwd_item && !cJSON_IsNull(pwd_item)) {
-        if (!cJSON_IsString(pwd_item) || !pwd_item->valuestring ||
-            strnlen(pwd_item->valuestring, MAX_PASSWORD_LEN + 1U) > MAX_PASSWORD_LEN) {
-            return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid password");
-        }
-        new_password = pwd_item->valuestring;
-    }
-
-    int hashes_password = new_password && new_password[0];
-    if (hashes_password && kdf_slot_acquire() != 0) return send_busy(connection);
-    int update_result = update_link(slug, target_url->valuestring, title, tags, ttl_hours,
-                                    max_clicks, is_active, new_password);
-    if (hashes_password) kdf_slot_release();
-    if (update_result != 0) {
-        return send_error(connection, MHD_HTTP_NOT_FOUND, "Link not found");
-    }
-
-    (void)record_audit_event("link.update", "admin", slug, client_ip, target_url->valuestring);
+    (void)record_audit_event("link.update", "admin", slug, client_ip, update.url);
     return send_json_response(connection, MHD_HTTP_OK, "{\"updated\":true}");
 }
 
@@ -1058,7 +1046,7 @@ static int handle_inspect_page(struct MHD_Connection *connection, const char *sl
     cJSON *visits_item = cJSON_GetObjectItemCaseSensitive(info, "total_visits");
     int visits = visits_item ? visits_item->valueint : 0;
 
-    char esc_status[64], esc_title[256], esc_target[2200], esc_created[64], esc_expires[64];
+    char esc_status[64], esc_title[1024], esc_target[2200], esc_created[64], esc_expires[64];
     html_escape(status ? status : "active", esc_status, sizeof(esc_status));
     html_escape(title ? title : "-", esc_title, sizeof(esc_title));
     html_escape(has_pwd ? "Protected (Requires Password)" : (target ? target : "Unavailable"),
@@ -1108,7 +1096,7 @@ static int handle_social_preview_page(struct MHD_Connection *connection, const c
     cJSON *visits_item = cJSON_GetObjectItemCaseSensitive(info, "total_visits");
     int visits = visits_item ? visits_item->valueint : 0;
 
-    char esc_title[256], esc_domain[256];
+    char esc_title[1024], esc_domain[256];
     html_escape(title && title[0] ? title : slug, esc_title, sizeof(esc_title));
     html_escape(domain && domain[0] ? domain : "protected destination", esc_domain, sizeof(esc_domain));
     cJSON_Delete(info);
@@ -1194,7 +1182,7 @@ static int handle_bio_page(struct MHD_Connection *connection, const char *profil
             int clicks = clicks_item ? clicks_item->valueint : 0;
             if (!slug) continue;
 
-            char esc_title[256];
+            char esc_title[1024];
             html_escape(title && title[0] ? title : slug, esc_title, sizeof(esc_title));
             if (pos + 512U >= cap) break;
             int n = snprintf(html + pos, cap - pos,
@@ -1951,6 +1939,14 @@ static int handle_delete(struct MHD_Connection *connection, const char *url,
     return send_json_response(connection, MHD_HTTP_OK, "{\"deleted\":true}");
 }
 
+// Large bodies are accepted only on the routes that need them, and a snapshot upload
+// only after the admin key in the headers has been verified.
+static size_t body_limit_for(struct MHD_Connection *connection, const char *url) {
+    if (strcmp(url, "/api/admin/restore") == 0 && check_admin_api_key(connection)) return MAX_RESTORE_BODY;
+    if (strcmp(url, "/api/bulk/shorten") == 0) return MAX_BULK_BODY;
+    return MAX_REQUEST_BODY;
+}
+
 enum MHD_Result handle_request(void *cls, struct MHD_Connection *connection,
                                const char *url, const char *method,
                                const char *version, const char *upload_data,
@@ -1961,6 +1957,7 @@ enum MHD_Result handle_request(void *cls, struct MHD_Connection *connection,
     if (!*con_cls) {
         struct connection_info_struct *info = calloc(1, sizeof(*info));
         if (!info) return MHD_NO;
+        info->body_limit = body_limit_for(connection, url);
         *con_cls = info;
         return MHD_YES;
     }
@@ -1971,7 +1968,7 @@ enum MHD_Result handle_request(void *cls, struct MHD_Connection *connection,
 
     if (strcasecmp(method, "POST") == 0 || strcasecmp(method, "PUT") == 0) {
         if (*upload_data_size != 0) {
-            if (info->body_too_large || *upload_data_size > MAX_REQUEST_BODY - info->data_len) {
+            if (info->body_too_large || *upload_data_size > info->body_limit - info->data_len) {
                 info->body_too_large = 1;
                 *upload_data_size = 0;
                 return MHD_YES;
