@@ -77,10 +77,18 @@ error; uptime was wrong; social cards were SVG, which networks do not show.
   other visitors of protected links wait or receive `503`; the rest of the site is not affected.
 - A protected link accepts 600 password attempts an hour in total. This stops distributed
   guessing, but also lets an attacker with over a hundred addresses block that link for a while.
-- The destination of a link is not checked against reputation lists, because the service has no
-  outbound access. Public creation therefore depends on reports and on the blocklist.
+- Destinations are compared with a phishing list that is up to six hours old. New phishing
+  sites are missed until they are listed, so public creation still depends on reports.
 - Cloudflare adds an inline script to pages. The vhost allows it with a per-request nonce, so
   no other inline script runs.
+
+## Follow-up on the same day
+
+- The parsers were fuzzed with libFuzzer under AddressSanitizer and UBSan (`make fuzz`, also in
+  CI). One defect was found and fixed: the PNG encoder indexed a row with a wrapped unsigned
+  offset. The result was correct on this platform and no memory outside the image was read, but
+  the C standard does not define it.
+- Destinations are checked against a phishing list when a link is created, edited or opened.
 
 ## Deployment status
 

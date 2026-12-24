@@ -2,9 +2,9 @@
 
 int main(void) {
     struct test_server server;
-    const uint16_t port = 18981;
     const char *admin_key = "test-admin-master-key-0123456789abcdef";
-    struct MHD_Daemon *daemon = test_server_start(&server, port, admin_key);
+    struct MHD_Daemon *daemon = test_server_start(&server, admin_key);
+    const uint16_t port = test_port;
 
     if (daemon) {
         static char resp[65536];

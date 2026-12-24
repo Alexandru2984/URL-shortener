@@ -46,7 +46,34 @@ routing or tags. Visitors can report a link; the reports are in the admin page, 
 disabled there cannot be switched on again by its owner.
 
 A public shortener attracts phishing. Before enabling it, decide who reads the reports, and
-consider a dedicated domain: blocklists can affect the parent domain.
+consider a dedicated domain: blocklists can affect the parent domain. Anonymous links cannot
+point to a bare IP address or to another shortener, and should run with the phishing list below.
+
+### Phishing list
+
+`THREAT_LIST_FILE` names a text file with one host per line. The service loads it at startup,
+checks it for changes every minute, and keeps an 8-byte hash per name. The bundled timer fills
+it from [Phishing.Database](https://github.com/Phishing-Database/Phishing.Database) (MIT
+license, about 390,000 names) every six hours:
+
+```sh
+sudo install -m 0755 deploy/shortener-threats /usr/local/sbin/shortener-threats
+sudo install -m 0640 -g shortener deploy/threats-allow.txt /etc/shortener/threats-allow.txt
+sudo install -m 0644 deploy/systemd/shortener-threats.service deploy/systemd/shortener-threats.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start shortener-threats.service
+sudo systemctl enable --now shortener-threats.timer
+```
+
+Then set `THREAT_LIST_FILE=/var/lib/shortener-threats/domains.txt` and restart the service.
+The job runs without access to the database or the secrets. It refuses a download that is much
+smaller than the previous one, and the service ignores an empty file.
+
+The list has false positives: on the day it was added it named `gravatar.com` and
+`sites.google.com`. Add such names to `/etc/shortener/threats-allow.txt`; they take effect at
+the next refresh. For the same reason the list never disables a link made with a token. It
+files a report instead, which appears in the admin page. `/metrics` exposes the number of
+names and the time of the last update.
 
 ## Upgrading from version 2
 

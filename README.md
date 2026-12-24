@@ -17,6 +17,13 @@ the binary. No third-party service is contacted at run time.
 - Up to 25 links in one request, `Idempotency-Key` for safe retries.
 - Bio pages: links tagged `bio-<name>` appear on `/bio/<name>`, with a downloadable contact.
 
+**Safety**
+
+- Link checker: paste any link to see the real site behind it, common tricks in the address
+  and whether the site is on a phishing list. Only the host name leaves the browser.
+- New links to a listed site are refused. Anonymous links to a site that is listed later stop
+  working; the others are reported to the administrator.
+
 **Images**
 
 - QR codes as SVG or PNG for links, Wi-Fi, contacts or any text: colors, shapes and four error

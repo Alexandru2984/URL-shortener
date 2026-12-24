@@ -48,7 +48,7 @@
 
 /* Tickets on the green field stay paper-white in the dark theme too. */
 @media (prefers-color-scheme: dark) {
-  .hero .ticket { color-scheme: light; --paper: var(--ticket); --ink: #10231d; --soft: #51675e; --line: #c6d3cd; --input-line: #7d938a; --accent-text: #b93816; }
+  .hero .ticket { color-scheme: light; --paper: var(--ticket); --ink: #10231d; --soft: #51675e; --line: #c6d3cd; --input-line: #7d938a; --accent-text: #b93816; --bad: #b3261e; }
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -116,6 +116,12 @@ img { max-width: 100%; height: auto; display: block; }
 .ticket-result .address { max-height: 3.1em; }
 .result-link { display: block; color: var(--ink); text-decoration: none; font-size: clamp(1.375rem, 4.2vw, 2.125rem); letter-spacing: -.03em; line-height: 1.15; margin-top: 4px; overflow-wrap: anywhere; }
 .result-link strong { color: var(--accent-text); font-weight: 800; }
+.ticket-check { grid-template-columns: minmax(0, 1fr); }
+.ticket-check .kicker { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.checked { font-size: clamp(1.25rem, 3.4vw, 1.625rem); font-weight: 700; letter-spacing: -.02em; line-height: 1.2; overflow-wrap: anywhere; }
+.hero.compact .cutter { margin-top: 26px; }
+.notes { margin: 18px 0 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+.notes li { min-width: 0; overflow-wrap: anywhere; padding-left: 16px; border-left: 3px solid var(--accent); }
 .ticket-links { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 12px; }
 .ticket-links a { padding: 8px 0; }
 @keyframes issue { from { clip-path: inset(0 0 100% 0); transform: translateY(-14px); } to { clip-path: inset(0 0 -20px 0); transform: none; } }

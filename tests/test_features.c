@@ -1,10 +1,12 @@
 #include "http_test.h"
+#include "extras.h"
 #include "pow.h"
 #include "qr.h"
+#include "threats.h"
 #include "web.h"
 #include <openssl/evp.h>
+#include <utime.h>
 
-#define PORT 18982
 #define ADMIN_KEY "test-admin-master-key-0123456789abcdef"
 
 static char resp[262144];
@@ -13,7 +15,7 @@ static char resp[262144];
 static int request(const char *method, const char *path, const char *ip, const char *header, const char *body) {
     char headers[512];
     snprintf(headers, sizeof(headers), "X-Real-IP: %s\r\n%s%s", ip, header ? header : "", header ? "\r\n" : "");
-    return send_raw_request(PORT, method, path, headers, NULL, body, resp, sizeof(resp));
+    return send_raw_request(test_port, method, path, headers, NULL, body, resp, sizeof(resp));
 }
 
 static int has(const char *text) {
@@ -155,6 +157,83 @@ static void test_reports(void) {
     CHECK((link_flags("bad-link") & LINK_LOCKED) != 0);
 }
 
+static void write_list(const char *text, time_t modified) {
+    FILE *file = fopen("threats.txt", "w");
+    CHECK(file != NULL);
+    if (!file) return;
+    fputs(text, file);
+    fclose(file);
+    struct utimbuf times = { modified, modified };
+    CHECK(utime("threats.txt", &times) == 0);
+}
+
+static void test_threats(void) {
+    const char *admin = "X-API-Key: " ADMIN_KEY;
+    const char *ip = "198.51.100.90";
+    char body[1024];
+
+    // Links that exist before their destination is listed: one by a token holder, one anonymous
+    CHECK(request("POST", "/shorten", ip, admin, "{\"url\":\"https://login.phish.test/a\",\"custom_slug\":\"owned\"}") == 201);
+    g_public_shorten = 1;
+    with_proof("{\"url\":\"https://login.phish.test/b\",\"custom_slug\":\"anonymous\"", body, sizeof(body));
+    CHECK(request("POST", "/shorten", ip, NULL, body) == 201);
+    char token[64];
+    char header[96];
+    json_field(resp, "manage_token", token, sizeof(token));
+    snprintf(header, sizeof(header), "X-Manage-Token: %s", token);
+
+    CHECK(request("POST", "/api/check", ip, NULL, "{\"host\":\"phish.test\"}") == 200);
+    CHECK(has("\"listed\":false") && has("\"known_sites\":0") && has("\"list_updated_at\":null"));
+    CHECK(threats_init("missing.txt") == -1);
+
+    write_list("# comment\r\nPhish.TEST\r\nnodots\n.bad\nwith space.test\n203.0.113.9\nshop.example.test\n", 1700000000);
+    CHECK(threats_init("threats.txt") == 3 && threats_count() == 3 && threats_updated_at() == 1700000000);
+    CHECK(is_threat_host("phish.test", NULL, 0) && is_threat_host("a.b.PHISH.test.", NULL, 0));
+    CHECK(!is_threat_host("notphish.test", NULL, 0) && !is_threat_host("test", NULL, 0) && !is_threat_host("", NULL, 0));
+    CHECK(!is_threat_host("example.test", NULL, 0) && is_threat_url("https://shop.example.test:8443/x"));
+    CHECK(is_threat_url("http://203.0.113.9/") && !is_threat_url("http://203.0.113.90/") && !is_threat_url("phish.test"));
+
+    CHECK(request("POST", "/api/check", ip, NULL, "{\"host\":\"login.phish.test\"}") == 200);
+    CHECK(has("\"listed\":true") && has("\"matched\":\"phish.test\"") && has("\"list_updated_at\":\"2023-11-14T22:13:20Z\""));
+    CHECK(request("POST", "/api/check", ip, NULL, "{\"host\":\"bit.ly\"}") == 200 && has("\"shortener\":true"));
+    CHECK(request("POST", "/api/check", ip, NULL, "{\"host\":\"a/b\"}") == 400);
+    CHECK(request("POST", "/api/check", ip, NULL, "{}") == 400);
+
+    // New links to a listed site are refused for everyone, in every destination field
+    CHECK(request("POST", "/shorten", ip, admin, "{\"url\":\"https://PHISH.test/\"}") == 400 && has("phishing"));
+    CHECK(request("POST", "/shorten", ip, admin, "{\"url\":\"https://ok.test/\",\"mobile_url\":\"https://phish.test/\"}") == 400);
+
+    // Existing links: the anonymous one stops, the other one is reported and keeps working
+    CHECK(request("GET", "/anonymous", ip, NULL, NULL) == 403 && !has("Location:"));
+    CHECK(request("GET", "/owned", ip, NULL, NULL) == 302);
+    CHECK(request("GET", "/owned+", ip, NULL, NULL) == 200 && has("reported as a phishing site") && has("This site is listed"));
+    CHECK(report_threat_links() == 2);
+    CHECK(report_threat_links() == 0);
+    CHECK(request("GET", "/api/admin/reports", ip, admin, NULL) == 200 && has("login.phish.test is on the phishing list"));
+
+    // Anonymous visitors cannot hide a destination behind an address or another shortener,
+    // neither at creation nor later from the settings page
+    with_proof("{\"url\":\"https://bit.ly/abc\"", body, sizeof(body));
+    CHECK(request("POST", "/shorten", ip, NULL, body) == 403 && has("shorteners"));
+    with_proof("{\"url\":\"http://8.8.8.8/login\"", body, sizeof(body));
+    CHECK(request("POST", "/shorten", ip, NULL, body) == 403);
+    CHECK(request("PATCH", "/api/manage/anonymous", ip, header, "{\"url\":\"https://www.tinyurl.com/x\"}") == 403);
+    CHECK(request("PATCH", "/api/manage/anonymous", ip, header, "{\"url\":\"https://phish.test/\"}") == 400);
+    CHECK(request("PATCH", "/api/manage/anonymous", ip, header, "{\"url\":\"https://fine.test/\"}") == 200);
+    CHECK(request("GET", "/anonymous", ip, NULL, NULL) == 302);
+    CHECK(request("POST", "/shorten", ip, admin, "{\"url\":\"https://bit.ly/abc\"}") == 201);
+    g_public_shorten = 0;
+
+    // A changed file is picked up; an unusable one keeps the previous names
+    CHECK(threats_refresh() == 0);
+    write_list("other.test\n", 1700000100);
+    CHECK(threats_refresh() == 1 && threats_count() == 1 && !is_threat_host("phish.test", NULL, 0));
+    write_list("", 1700000200);
+    CHECK(threats_refresh() == 0 && threats_count() == 1 && is_threat_host("other.test", NULL, 0));
+    CHECK(request("GET", "/metrics", ip, admin, NULL) == 200 && has("shortener_phishing_domains 1"));
+    unlink("threats.txt");
+}
+
 static void test_private_stats(void) {
     const char *ip = "198.51.100.50";
     CHECK(request("POST", "/shorten", ip, "X-API-Key: " ADMIN_KEY, "{\"url\":\"https://example.test/s\",\"custom_slug\":\"quiet\",\"stats_private\":true}") == 201);
@@ -200,7 +279,7 @@ static void test_images(void) {
 }
 
 static void test_pages(void) {
-    static const char *const pages[] = { "/", "/qr-code-generator", "/secret-note", "/docs", "/privacy", "/links", "/admin" };
+    static const char *const pages[] = { "/", "/qr-code-generator", "/secret-note", "/link-checker", "/docs", "/privacy", "/links", "/admin" };
     for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
         CHECK(request("GET", pages[i], "198.51.100.70", NULL, NULL) == 200);
         CHECK(has("<!doctype html>") && has("<h1>") && has("rel=\"canonical\"") && has("og:image") && !has("{{"));
@@ -276,11 +355,12 @@ static void test_misc_api(void) {
 
 int main(void) {
     struct test_server server;
-    if (test_server_start(&server, PORT, ADMIN_KEY)) {
+    if (test_server_start(&server, ADMIN_KEY)) {
         test_public_creation();
         test_management();
         test_notes();
         test_reports();
+        test_threats();
         test_private_stats();
         test_images();
         test_pages();

@@ -4,7 +4,7 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,9 +36,11 @@ async function startServer(publicMode) {
   const port = await freePort();
   const cwd = await mkdtemp(join(tmpdir(), 'shortener-browser-'));
   const base = `http://localhost:${port}`;
+  await writeFile(join(cwd, 'threats.txt'), 'phish.test\n');
   const env = {
     PATH: process.env.PATH, PORT: String(port), BIND_ADDRESS: '127.0.0.1', BASE_URL: base,
     API_KEY: KEY, ANALYTICS_HMAC_KEY: 'browser-test-hmac', PUBLIC_SHORTEN: publicMode ? '1' : '0',
+    THREAT_LIST_FILE: join(cwd, 'threats.txt'),
   };
   const child = spawn(BINARY, { cwd, env, stdio: 'ignore' });
   const exited = once(child, 'exit');
@@ -139,7 +141,7 @@ describe('private instance', { concurrency: 3 }, () => {
 
   for (const [name, width, colorScheme] of [['phone', 360, 'light'], ['tablet', 820, 'dark'], ['desktop', 1280, 'light']]) {
     test(`every page fits a ${name}`, () => inBrowser(server.base, async (open) => {
-      const paths = ['/', '/qr-code-generator', '/secret-note', '/docs', '/privacy', '/links', '/admin',
+      const paths = ['/', '/qr-code-generator', '/secret-note', '/link-checker', '/docs', '/privacy', '/links', '/admin',
         '/locked', '/hold', '/inspect/shop', '/stats/shop', '/manage/shop', '/bio/studio', '/nothing-here'];
       const check = async (path) => {
         const page = await open(path);
@@ -256,6 +258,37 @@ describe('public instance', { concurrency: 3 }, () => {
     await late.click('#noteReveal');
     await late.waitForSelector('#noteError:not([hidden])');
   }, { expected: [410] }));
+
+  test('the link checker explains what is wrong', () => inBrowser(server.base, async (open) => {
+    const sent = [];
+    const page = await open('/link-checker');
+    page.on('request', (request) => { if (request.url().endsWith('/api/check')) sent.push(request.postData()); });
+    const check = async (link) => {
+      await page.evaluate(() => document.querySelector('#verdict').replaceChildren());
+      await page.fill('#link', link);
+      await page.click('#checkForm [type=submit]');
+      await page.waitForSelector('.ticket-check');
+      return page.innerText('#verdict');
+    };
+    assert.match(await check('https://login.phish.test/a?session=private'), /Do not open this link[^]*phish\.test is on the list/);
+    assert.match(await check('hxxps://example[.]com/page'), /Nothing suspicious found[^]*Not among 1 known sites/);
+    assert.match(await check('https://paypal.com@evil.test/'), /decoy[^]*evil\.test/);
+    assert.match(await check('paypal-login.test'), /contains “paypal”/);
+    assert.match(await check('https://www.paypal.com/signin'), /Nothing suspicious/);
+    assert.match(await check('http://203.0.113.9:8080/'), /number instead of a name[^]*unusual port[^]*not encrypted/);
+    assert.match(await check('https://раypal.com/'), /another alphabet/);
+    assert.match(await check('https://bit.ly/abc'), /short link/);
+    assert.match(await check('javascript:alert(1)'), /carries code/);
+    assert.match(await check('https://example.com/?a=1&utm_source=x&fbclid=y'), /utm_source, fbclid/);
+    assert.equal(await page.getAttribute('.ticket-check a.button', 'href'), `/#url=${encodeURIComponent('https://example.com/?a=1')}`);
+    assert.ok(sent.length >= 9 && sent.every((body) => /^\{"host":"[^"/?]+"\}$/.test(body)), 'only the host name may leave the browser');
+    await page.click('.ticket-check a.button');
+    await page.waitForFunction(() => document.querySelector('#url')?.value === 'https://example.com/?a=1');
+    await page.fill('#checkInput', 'https://login.phish.test/x');
+    await page.click('#check button');
+    await page.waitForSelector('.ticket-check .bad');
+    assert.ok(!page.url().includes('phish'));
+  }));
 
   test('QR codes can be scanned', () => inBrowser(server.base, async (open) => {
     const page = await open('/qr-code-generator');

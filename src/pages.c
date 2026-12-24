@@ -2,6 +2,7 @@
 #include "db.h"
 #include "http.h"
 #include "strbuf.h"
+#include "threats.h"
 #include "utils.h"
 #include "web.h"
 #include <cjson/cJSON.h>
@@ -128,6 +129,8 @@ int page_link(struct MHD_Connection *connection, const char *slug, const char *c
     add_fact(&facts, "Status", status_label);
     if (locked) add_fact(&facts, "Protection", "Password required");
     if (domain) add_fact(&facts, "Encrypted connection", target && strncmp(target, "https:", 6) == 0 ? "Yes, HTTPS" : "No, plain HTTP");
+    int listed = target && is_threat_url(target);
+    if (target && threats_count() > 0) add_fact(&facts, "Phishing list", listed ? "This site is listed" : "Not listed");
     if (routed) add_fact(&facts, "Routing", "May open a different page depending on device, country or time");
     const cJSON *visits = cJSON_GetObjectItemCaseSensitive(info, "total_visits");
     if (cJSON_IsNumber(visits)) {
@@ -155,7 +158,8 @@ int page_link(struct MHD_Connection *connection, const char *slug, const char *c
     if (domain) snprintf(description, sizeof(description), "This short link goes to %s.", domain);
     else snprintf(description, sizeof(description), "%s", locked ? "This short link is protected with a password." : "This short link is not active.");
 
-    const char *lead = kind == LINK_PAGE_INTERSTITIAL ? "You are about to leave for" : "This short link goes to";
+    const char *lead = listed ? "Warning: reported as a phishing site" :
+                       kind == LINK_PAGE_INTERSTITIAL ? "You are about to leave for" : "This short link goes to";
     const struct page page = {
         .file = "link.html", .path = path, .title = page_title, .description = description,
         .robots = NO_INDEX, .image = image
@@ -165,7 +169,7 @@ int page_link(struct MHD_Connection *connection, const char *slug, const char *c
         { "domain", domain ? domain : locked ? "a protected page" : "nowhere right now" },
         { "target", target ? target : locked ? "The address is shown after the password." : description },
         { "continue_url", is_active ? continue_url : "/" },
-        { "continue_label", is_active ? (locked ? "Enter the password" : "Continue") : "Go to the start page" }
+        { "continue_label", is_active ? (locked ? "Enter the password" : listed ? "Continue anyway" : "Continue") : "Go to the start page" }
     };
     int ret = send_page(connection, MHD_HTTP_OK, &page, vars, sizeof(vars) / sizeof(vars[0]));
     free(facts_html);
@@ -313,6 +317,8 @@ int page_static(struct MHD_Connection *connection, const char *url, int *ret_out
           "Make a QR code for a link, a Wi-Fi network, a contact or any text. Pick colors and shape, then download SVG or PNG. Free, never expires.", NULL, NULL },
         { "note.html", "/secret-note", "Send a secret note that can be read once",
           "Write a password or a private message, share the link, and it disappears after the first read. Encrypted in your browser.", NULL, NULL },
+        { "check.html", "/link-checker", "Link checker: see if a link is safe to open",
+          "Paste a link you received. See the real site behind it, tricks used in fake addresses, and whether it is on a list of known phishing sites.", NULL, NULL },
         { "docs.html", "/docs", "API for short links and QR codes",
           "HTTP API to create short links, QR codes and statistics. Examples with curl and a console you can try in the browser.", NULL, NULL },
         { "privacy.html", "/privacy", "Privacy: what is stored and for how long",

@@ -1,6 +1,7 @@
 #include "extras.h"
 #include "db.h"
 #include "db_internal.h"
+#include "threats.h"
 #include "utils.h"
 #include <openssl/crypto.h>
 #include <stdio.h>
@@ -126,12 +127,10 @@ int cleanup_notes(void) {
     return deleted;
 }
 
-int report_create(const char *slug, const char *reason, const char *details, const char *ip) {
+static int store_report(const char *slug, const char *reason, const char *details, const char *reporter) {
     DB_GUARD();
     int open_reports = count_rows("SELECT COUNT(*) FROM reports WHERE status = 'open';");
     if (open_reports < 0 || open_reports >= MAX_OPEN_REPORTS) return -1;
-    char reporter[96] = {0};
-    (void)hash_visitor_ip(ip, reporter, sizeof(reporter));
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO reports (slug, reason, details, reporter) VALUES (?, ?, ?, ?);",
                            -1, &stmt, NULL) != SQLITE_OK) return -1;
@@ -144,6 +143,35 @@ int report_create(const char *slug, const char *reason, const char *details, con
     sqlite3_finalize(stmt);
     if (rc != SQLITE_DONE) return -1;
     return stored == 1 ? 0 : 1;
+}
+
+int report_create(const char *slug, const char *reason, const char *details, const char *ip) {
+    char reporter[96] = {0};
+    (void)hash_visitor_ip(ip, reporter, sizeof(reporter));
+    return store_report(slug, reason, details, reporter);
+}
+
+int report_threat_links(void) {
+    if (threats_count() == 0) return 0;
+    DB_GUARD();
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT slug, url, mobile_url, alt_url, geo_url, time_url FROM links "
+                               "WHERE COALESCE(is_active, 1) = 1;", -1, &stmt, NULL) != SQLITE_OK) return -1;
+    int reported = 0;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        for (int column = 1; column <= 5; column++) {
+            const char *url = (const char *)sqlite3_column_text(stmt, column);
+            char host[256];
+            char details[400];
+            if (!url || !is_threat_url(url) || !extract_url_hostname(url, host, sizeof(host))) continue;
+            snprintf(details, sizeof(details), "Automatic check: %s is on the phishing list.", host);
+            // One report per link. A dismissed one stays dismissed.
+            if (store_report((const char *)sqlite3_column_text(stmt, 0), "phishing", details, "phishing-list") == 0) reported++;
+            break;
+        }
+    }
+    sqlite3_finalize(stmt);
+    return reported;
 }
 
 char *reports_list_json(void) {

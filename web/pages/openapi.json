@@ -765,6 +765,42 @@
     ]
    }
   },
+  "/api/check": {
+   "post": {
+    "summary": "Look a site up in the phishing list",
+    "responses": {
+     "200": {
+      "description": "listed, the matching name, whether the host is a link shortener, and the size and age of the list"
+     },
+     "400": {
+      "description": "Invalid host name"
+     },
+     "429": {
+      "description": "Rate limit"
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "host"
+        ],
+        "properties": {
+         "host": {
+          "type": "string",
+          "maxLength": 253,
+          "example": "login.example.com"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/report": {
    "post": {
     "summary": "Report an abusive link",

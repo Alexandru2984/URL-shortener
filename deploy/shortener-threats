@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Downloads the phishing domain list for the shortener. The service itself has no outbound
+# network access; it notices the new file within a minute.
+set -Eeuo pipefail
+export LC_ALL=C
+
+url="${THREAT_LIST_URL:-https://phish.co.za/latest/phishing-domains-ACTIVE.txt}"
+dir="${STATE_DIRECTORY:?run this from shortener-threats.service}"
+allow="${THREAT_ALLOW_FILE:-/etc/shortener/threats-allow.txt}"
+minimum="${THREAT_LIST_MINIMUM:-50000}"
+
+raw="$(mktemp "${dir}/.download.XXXXXX")"
+new="$(mktemp "${dir}/.domains.XXXXXX")"
+trap 'rm -f "${raw}" "${new}"' EXIT
+
+curl --proto '=https' --fail --silent --show-error --location --compressed \
+  --max-time 120 --max-filesize 80000000 --retry 3 --retry-delay 20 \
+  --user-agent 'curl' --output "${raw}" "${url}"
+
+# Keep host names only, then drop the reviewed false positives. An exempted name stops
+# matching as a whole, while its listed subdomains stay on the list.
+tr '[:upper:]' '[:lower:]' < "${raw}" | tr -d '\r' \
+  | grep -E '^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{1,63}$' \
+  | { if [[ -r "${allow}" ]]; then grep -vxF -f <(sed -E 's/#.*//; s/[[:space:]]+//g; /^$/d' "${allow}"); else cat; fi; } \
+  | sort -u > "${new}"
+
+# A truncated or replaced download must not empty the list.
+count="$(wc -l < "${new}")"
+previous=0
+[[ -f "${dir}/domains.txt" ]] && previous="$(wc -l < "${dir}/domains.txt")"
+if (( count < minimum || count * 2 < previous )); then
+  echo "refused: ${count} domains, previously ${previous}" >&2
+  exit 1
+fi
+
+chmod 0640 "${new}"
+mv "${new}" "${dir}/domains.txt"
+echo "phishing list updated: ${count} domains, previously ${previous}"

@@ -132,13 +132,14 @@
 
   byId('check').addEventListener('submit', (event) => {
     event.preventDefault();
-    const slug = byId('checkInput').value.trim().replace(/[?#].*$/, '').replace(/\+$/, '').replace(/\/+$/, '').split('/').pop();
-    if (/^[A-Za-z0-9-]{1,31}$/.test(slug)) location.href = '/inspect/' + slug;
-    else App.toast('Enter a short link from ' + host);
+    const link = byId('checkInput').value.trim();
+    // A bare ending, such as "spring-sale", belongs to this site.
+    if (/^[A-Za-z0-9-]{1,31}\+?$/.test(link)) location.href = '/inspect/' + link.replace('+', '');
+    else location.href = '/link-checker#' + encodeURIComponent(link);
   });
 
   // Text shared from another app, or a paste anywhere on the page, goes to the main field.
-  const shared = new URLSearchParams(location.search);
+  const shared = new URLSearchParams(location.search || location.hash.slice(1));
   const incoming = [shared.get('url'), shared.get('text'), shared.get('title')].filter(Boolean).join(' ').match(/https?:\/\/\S+/);
   if (incoming) { url.value = incoming[0]; history.replaceState(null, '', '/'); }
   document.addEventListener('paste', (event) => {

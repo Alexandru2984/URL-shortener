@@ -18,6 +18,9 @@ int cleanup_notes(void);
 
 // Reports. create returns 0 = stored, 1 = already reported by this client, -1 = error.
 int report_create(const char *slug, const char *reason, const char *details, const char *ip);
+// Files a report for every active link whose destination is on the phishing list.
+// Returns how many were new.
+int report_threat_links(void);
 char *reports_list_json(void);
 int report_resolve(int id, int disable_link);
 

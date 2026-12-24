@@ -1,0 +1,61 @@
+# Names that the phishing list contains as a whole although most of what they serve is
+# legitimate. Found by comparing the list with the 100,000 most visited sites (Tranco,
+# 2026-12-24). Listed subdomains of these names stay blocked. One name per line.
+
+# Hosting and publishing platforms
+4everland.io
+angelfire.com
+arweave.net
+cf-ipfs.com
+cloudflare-ipfs.com
+dweb.link
+filesusr.com
+geocities.ws
+infura-ipfs.io
+nftstorage.link
+nxcli.io
+pastebin.com
+plesk.page
+preview-domain.com
+s3.us-east-2.amazonaws.com
+sites.google.com
+telegra.ph
+unbouncepages.com
+w3s.link
+
+# Profile, form and survey services
+123formbuilder.com
+bio.link
+biolinky.co
+ffm.to
+hoo.be
+linklist.bio
+link.space
+lynk.id
+mez.ink
+msha.ke
+mssg.me
+opinionstage.com
+
+# Companies and organizations
+abload.de
+acsbap.com
+amazon.ie
+apkpure.com
+ardupilot.org
+asurion.com
+banrisul.com.br
+ccm.net
+genspark.ai
+getpocket.com
+gravatar.com
+idola.net.id
+iol.ie
+kpfu.ru
+mercadolibre.cl
+mercadolibre.com.ar
+mercadolibre.com.uy
+miricanvas.com
+name.com
+nflxvideo.net
+unstoppabledomains.com

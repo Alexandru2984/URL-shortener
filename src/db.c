@@ -1,6 +1,7 @@
 #include "db.h"
 #include "db_internal.h"
 #include "extras.h"
+#include "threats.h"
 #include "utils.h"
 #include <cjson/cJSON.h>
 #include <ctype.h>
@@ -1623,9 +1624,9 @@ char *get_prometheus_metrics(long uptime_seconds) {
     query_db_metrics(&total_links, &active_links, &expired_links, &disabled_links,
                      &total_visits, &unique_visitors, &active_tokens, &audit_events, &db_bytes);
 
-    char *buf = malloc(2048U);
+    char *buf = malloc(4096U);
     if (!buf) return NULL;
-    snprintf(buf, 2048U,
+    snprintf(buf, 4096U,
              "# HELP shortener_uptime_seconds Process uptime in seconds.\n"
              "# TYPE shortener_uptime_seconds gauge\n"
              "shortener_uptime_seconds %ld\n"
@@ -1655,9 +1656,16 @@ char *get_prometheus_metrics(long uptime_seconds) {
              "shortener_audit_events_total %d\n"
              "# HELP shortener_db_size_bytes SQLite database size in bytes.\n"
              "# TYPE shortener_db_size_bytes gauge\n"
-             "shortener_db_size_bytes %ld\n",
+             "shortener_db_size_bytes %ld\n"
+             "# HELP shortener_phishing_domains Domains in the loaded phishing list.\n"
+             "# TYPE shortener_phishing_domains gauge\n"
+             "shortener_phishing_domains %zu\n"
+             "# HELP shortener_phishing_list_timestamp_seconds When the phishing list was last updated.\n"
+             "# TYPE shortener_phishing_list_timestamp_seconds gauge\n"
+             "shortener_phishing_list_timestamp_seconds %lld\n",
              uptime_seconds, total_links, active_links, expired_links, disabled_links,
-             total_visits, unique_visitors, active_tokens, audit_events, db_bytes);
+             total_visits, unique_visitors, active_tokens, audit_events, db_bytes,
+             threats_count(), (long long)threats_updated_at());
     return buf;
 }
 
@@ -1680,6 +1688,8 @@ char *get_system_diagnostics_json(long uptime_seconds) {
     cJSON_AddNumberToObject(root, "active_tokens", active_tokens);
     cJSON_AddNumberToObject(root, "audit_events", audit_events);
     cJSON_AddNumberToObject(root, "db_size_bytes", (double)db_bytes);
+    cJSON_AddNumberToObject(root, "phishing_list_domains", (double)threats_count());
+    if (threats_count() > 0) cJSON_AddNumberToObject(root, "phishing_list_age_hours", (double)((time(NULL) - threats_updated_at()) / 3600));
     cJSON_AddStringToObject(root, "sqlite_version", sqlite3_libversion());
     cJSON_AddStringToObject(root, "c_standard", "C17 (ISO/IEC 9899:2018)");
     cJSON_AddStringToObject(root, "hardening", "PIE, Full RELRO, Stack Protector Strong, FORTIFY_SOURCE=3, Strict CSP");

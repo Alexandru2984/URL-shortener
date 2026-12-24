@@ -34,7 +34,10 @@ struct test_server {
     char old_directory[512];
 };
 
-static struct MHD_Daemon *test_server_start(struct test_server *server, uint16_t port, const char *admin_key) {
+// Chosen by the system, so several test programs can run at the same time.
+static uint16_t test_port;
+
+static struct MHD_Daemon *test_server_start(struct test_server *server, const char *admin_key) {
     memset(server, 0, sizeof(*server));
     snprintf(server->directory, sizeof(server->directory), "/tmp/shortener-http-test.XXXXXX");
     CHECK(getcwd(server->old_directory, sizeof(server->old_directory)) != NULL);
@@ -50,7 +53,6 @@ static struct MHD_Daemon *test_server_start(struct test_server *server, uint16_t
     struct sockaddr_in listen_addr;
     memset(&listen_addr, 0, sizeof(listen_addr));
     listen_addr.sin_family = AF_INET;
-    listen_addr.sin_port = htons(port);
     listen_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     // Same threading model as production.
     server->daemon = MHD_start_daemon(
@@ -62,6 +64,9 @@ static struct MHD_Daemon *test_server_start(struct test_server *server, uint16_t
         (const struct sockaddr *)&listen_addr,
         MHD_OPTION_END);
     CHECK(server->daemon != NULL);
+    const union MHD_DaemonInfo *info = server->daemon ? MHD_get_daemon_info(server->daemon, MHD_DAEMON_INFO_BIND_PORT) : NULL;
+    CHECK(info != NULL && info->port != 0);
+    test_port = info ? info->port : 0;
     return server->daemon;
 }
 

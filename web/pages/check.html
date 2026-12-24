@@ -1,0 +1,36 @@
+{{>head.html}}
+<script src="{{@js/check.js}}" defer></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Link checker","url":"{{canonical}}","description":"{{description}}","applicationCategory":"SecurityApplication","operatingSystem":"Any","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
+</head>
+{{>header.html}}
+<main id="main">
+<section class="hero compact">
+<h1>Is this link safe?</h1>
+<p class="lead">Paste a link from a message or an email. The page shows which site it really opens, without opening it.</p>
+<form id="checkForm" class="cutter" novalidate>
+<div class="ticket ticket-form">
+<div class="ticket-main">
+<label for="link">Link to check</label>
+<input id="link" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://example.com/login" required>
+</div>
+<button class="ticket-stub stub-button" type="submit"><span>Check</span></button>
+</div>
+<p class="form-error" id="checkError" role="alert" hidden></p>
+</form>
+<div id="verdict" aria-live="polite"></div>
+</section>
+<section class="band">
+<h2>How to read an address</h2>
+<dl class="features">
+<div><dt>The end of the name counts</dt><dd>In <code>bank.example.com</code> the site belongs to example.com. Anyone can put a well-known name at the start.</dd></div>
+<div><dt>The lock only means encrypted</dt><dd>Fake sites use HTTPS as well. It protects the connection, and says nothing about who is at the other end.</dd></div>
+<div><dt>Hurry is a warning sign</dt><dd>A parcel, a fine or a blocked account that needs action today is the usual story. Open the site yourself instead of using the link.</dd></div>
+<div><dt>A clean result is not a promise</dt><dd>New fake sites appear every hour and take time to reach any list. If the name is not the one you expect, do not type a password there.</dd></div>
+</dl>
+</section>
+<section class="band">
+<h2>What happens to the link you paste</h2>
+<p class="help">Your browser takes the address apart. Only the name of the site is sent here, to look it up in a list of known phishing sites. Nothing is stored. The list comes from the open <a href="https://github.com/Phishing-Database/Phishing.Database" rel="noopener noreferrer">Phishing.Database</a> project.</p>
+</section>
+</main>
+{{>footer.html}}

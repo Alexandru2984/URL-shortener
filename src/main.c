@@ -2,6 +2,7 @@
 #include "db.h"
 #include "extras.h"
 #include "http.h"
+#include "threats.h"
 #include "utils.h"
 #include <microhttpd.h>
 #include <arpa/inet.h>
@@ -146,12 +147,19 @@ static void signal_handler(int signum) {
     running = 0;
 }
 
-// Background thread: cleanup expired links and old analytics every hour
+static void check_links_against_threats(void) {
+    int reported = report_threat_links();
+    if (reported > 0) log_message("Phishing list: reported %d link(s) to the administrator", reported);
+}
+
+// Background thread: cleanup expired links and old analytics every hour, and pick up a new
+// phishing list within a minute.
 static void *cleanup_thread_func(void *arg) {
     (void)arg;
     while (running) {
-        for (int i = 0; i < 3600 && running; i++) {
+        for (int i = 1; i <= 3600 && running; i++) {
             sleep(1);
+            if (i % 60 == 0 && threats_refresh()) check_links_against_threats();
         }
         if (!running) break;
         int cleaned = cleanup_expired_links();
@@ -260,6 +268,12 @@ int main(void) {
     (void)cleanup_notes();
     if (purged > 0) {
         log_message("Startup cleanup: purged %d old analytics row(s)", purged);
+    }
+
+    const char *threat_file = getenv("THREAT_LIST_FILE");
+    if (threat_file && threat_file[0] && threats_init(threat_file) > 0) check_links_against_threats();
+    if (g_public_shorten && threats_count() == 0) {
+        log_error("PUBLIC_SHORTEN is on without a phishing list; set THREAT_LIST_FILE");
     }
 
     log_message("Starting server...");

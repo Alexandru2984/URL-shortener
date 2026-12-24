@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh the phishing list of the C URL Shortener every six hours
+
+[Timer]
+OnCalendar=*-*-* 00/6:20:00 UTC
+RandomizedDelaySec=20m
+Persistent=true
+Unit=shortener-threats.service
+
+[Install]
+WantedBy=timers.target

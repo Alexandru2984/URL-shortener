@@ -6,7 +6,9 @@
 #include "pages.h"
 #include "pow.h"
 #include "ratelimit.h"
+#include "threats.h"
 #include "utils.h"
+#include <arpa/inet.h>
 #include <cjson/cJSON.h>
 #include <ctype.h>
 #include <errno.h>
@@ -46,6 +48,7 @@ static long get_uptime_seconds(void) {
 #define PUBLIC_DAILY_LIMIT 100
 #define PUBLIC_SITE_HOURLY_LIMIT 1000
 #define REPORT_HOURLY_LIMIT 10
+#define CHECK_RATE_LIMIT 60
 #define UNLOCK_RATE_LIMIT 5
 #define MANAGE_RATE_LIMIT 60
 #define UNLOCK_LINK_HOURLY_LIMIT 600
@@ -117,7 +120,7 @@ static int admit_public_request(struct MHD_Connection *connection, const char *c
 static int is_reserved_slug(const char *slug) {
     static const char *const reserved[] = {
         "admin", "api", "assets", "badge", "bio", "docs", "favicon.ico", "favicon.svg",
-        "health", "inspect", "links", "manage", "manifest.json", "metrics", "n", "og",
+        "health", "inspect", "link-checker", "links", "manage", "manifest.json", "metrics", "n", "og",
         "openapi.json", "p", "privacy", "qr", "qr-code-generator", "report", "robots.txt",
         "secret-note", "shorten", "sitemap.xml", "stats", "trends", "unlock"
     };
@@ -273,6 +276,25 @@ static const char *parse_destination(cJSON *json, const char *key, const char **
     if (!*out) return NULL;
     if (!is_safe_redirect_url(*out, g_base_url, MAX_URL_LEN)) return "Every destination must be a public HTTP or HTTPS URL";
     if (is_domain_blacklisted(*out)) return "Destination domain is blocked by security blacklist";
+    if (is_threat_url(*out)) return "This destination is on a list of phishing sites";
+    return NULL;
+}
+
+// The operator's blocklist stops every link. The phishing list is maintained by others and
+// has false positives, so for links that already exist it stops only the anonymous ones;
+// the rest are reported to the administrator (see report_threat_links).
+static int is_blocked_destination(const char *slug, const char *url) {
+    if (is_domain_blacklisted(url)) return 1;
+    return is_threat_url(url) && (link_flags(slug) & LINK_PUBLIC) != 0;
+}
+
+// Destinations that nobody can judge from the address are not for anonymous visitors.
+static const char *check_public_destination(const char *url) {
+    char host[256];
+    struct in_addr address;
+    if (!extract_url_hostname(url, host, sizeof(host))) return "A valid public HTTP or HTTPS URL is required";
+    if (is_shortener_host(host)) return "Links to other shorteners need an access token. Paste the final address instead.";
+    if (strchr(host, ':') || inet_pton(AF_INET, host, &address) == 1) return "Links to a bare IP address need an access token";
     return NULL;
 }
 
@@ -337,11 +359,12 @@ static const char *parse_link_request(cJSON *json, struct link_request *out) {
 
 // Anonymous links cannot use features that send different visitors to different places
 // (they would hide a phishing page from reviewers) or publish entries on /bio pages.
-static const char *apply_public_policy(struct link_options *opts) {
+static const char *apply_public_policy(struct link_request *request) {
+    struct link_options *opts = &request->opts;
     if (opts->mobile_url || opts->alt_url || opts->geo_url || opts->time_url) return "Routing rules need an access token";
     if (opts->tags) return "Tags need an access token";
     if (opts->ttl_hours == 0) opts->ttl_hours = MAX_TTL_HOURS;
-    return NULL;
+    return check_public_destination(request->url);
 }
 
 // Stores a parsed link under a custom or generated slug. Returns NULL on success;
@@ -420,7 +443,7 @@ static int handle_shorten(struct MHD_Connection *connection, const char *client_
     request.opts.idempotency_key = idempotency_key;
     if (creator == CREATOR_PUBLIC) {
         int denied;
-        error = apply_public_policy(&request.opts);
+        error = apply_public_policy(&request);
         if (error) return send_error(connection, MHD_HTTP_FORBIDDEN, error);
         if (admit_public_request(connection, client_ip, json, &denied) != 0) return denied;
     }
@@ -528,7 +551,7 @@ static int handle_unlock(struct MHD_Connection *connection, const char *client_i
     if (db_result != 0 || !is_safe_redirect_url(target_url, g_base_url, MAX_URL_LEN)) {
         return send_error(connection, MHD_HTTP_NOT_FOUND, "Not found");
     }
-    if (is_domain_blacklisted(target_url)) {
+    if (is_blocked_destination(slug, target_url)) {
         return send_error(connection, MHD_HTTP_FORBIDDEN, "This destination has been blocked");
     }
 
@@ -661,6 +684,8 @@ static int handle_manage(struct MHD_Connection *connection, const char *client_i
             return send_error(connection, MHD_HTTP_FORBIDDEN, "Routing rules and tags need an access token");
         }
         if (update.ttl_hours == 0) update.ttl_hours = MAX_TTL_HOURS;
+        error = update.url ? check_public_destination(update.url) : NULL;
+        if (error) return send_error(connection, MHD_HTTP_FORBIDDEN, error);
     }
 
     unsigned int status = MHD_HTTP_OK;
@@ -756,6 +781,42 @@ static int handle_report(struct MHD_Connection *connection, const char *client_i
         return send_error(connection, MHD_HTTP_SERVICE_UNAVAILABLE, "Could not store the report");
     }
     return send_json_response(connection, MHD_HTTP_CREATED, "{\"status\":\"received\"}");
+}
+
+// The page sends only the host name: the rest of the address stays in the browser.
+static int handle_check(struct MHD_Connection *connection, const char *client_ip, cJSON *json) {
+    if (scoped_rate_limit("check", client_ip, CHECK_RATE_LIMIT) != 0) {
+        return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
+    }
+    const char *host = NULL;
+    static const char allowed[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:[]";
+    if (get_optional_string(json, "host", 253U, &host) != 0 || !host || host[strspn(host, allowed)] != '\0') {
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Provide a host name of at most 253 characters");
+    }
+
+    char matched[256] = {0};
+    int listed = is_threat_host(host, matched, sizeof(matched));
+    if (!listed && is_domain_blacklisted(host)) {
+        listed = 1;
+        snprintf(matched, sizeof(matched), "%s", host);
+    }
+    cJSON *reply = cJSON_CreateObject();
+    cJSON_AddStringToObject(reply, "host", host);
+    cJSON_AddBoolToObject(reply, "listed", listed);
+    if (listed) cJSON_AddStringToObject(reply, "matched", matched);
+    else cJSON_AddNullToObject(reply, "matched");
+    cJSON_AddBoolToObject(reply, "shortener", is_shortener_host(host));
+    cJSON_AddNumberToObject(reply, "known_sites", (double)threats_count());
+    char updated[32];
+    time_t updated_at = threats_updated_at();
+    struct tm utc;
+    if (threats_count() > 0 && gmtime_r(&updated_at, &utc) &&
+        strftime(updated, sizeof(updated), "%Y-%m-%dT%H:%M:%SZ", &utc) > 0) {
+        cJSON_AddStringToObject(reply, "list_updated_at", updated);
+    } else {
+        cJSON_AddNullToObject(reply, "list_updated_at");
+    }
+    return send_json_object(connection, MHD_HTTP_OK, reply);
 }
 
 static int parse_id(const char *text, int *id_out) {
@@ -1055,7 +1116,7 @@ static int handle_redirect(struct MHD_Connection *connection, const char *slug,
         log_error("Refused redirect for unsafe stored URL on slug %s", slug);
         return page_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "This link cannot be opened", "Its destination did not pass the safety checks.");
     }
-    if (is_domain_blacklisted(target_url)) {
+    if (is_blocked_destination(slug, target_url)) {
         return page_error(connection, MHD_HTTP_FORBIDDEN, "Destination blocked", "This link leads to a site that was flagged as unsafe.");
     }
     if (is_social_crawler(user_agent)) return page_link(connection, slug, client_ip, LINK_PAGE_PREVIEW);
@@ -1170,6 +1231,7 @@ static int handle_write(struct MHD_Connection *connection, const char *method, c
     if (strcmp(url, "/api/notes") == 0) return handle_note_create(connection, client_ip, json);
     if (strncmp(url, "/api/notes/", 11) == 0) return handle_note_open(connection, client_ip, url + 11);
     if (strcmp(url, "/api/report") == 0) return handle_report(connection, client_ip, json);
+    if (strcmp(url, "/api/check") == 0) return handle_check(connection, client_ip, json);
     if (strcmp(url, "/api/qr") == 0) return image_custom_qr(connection, client_ip, json);
     if (strcmp(url, "/api/admin/tokens") == 0) return handle_admin_create_token(connection, client_ip, json);
     if (strcmp(url, "/api/admin/cleanup") == 0) return handle_admin_cleanup(connection, client_ip);
