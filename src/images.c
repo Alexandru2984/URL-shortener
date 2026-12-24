@@ -289,7 +289,7 @@ int image_route(struct MHD_Connection *connection, const char *url, const char *
     if (strncmp(url, "/qr/", 4) == 0) { kind = QR; name = url + 4; }
     else if (strncmp(url, "/og/", 4) == 0) { kind = CARD; name = url + 4; }
     else if (strncmp(url, "/badge/", 7) == 0) { kind = BADGE; name = url + 7; }
-    else if (strcmp(url, "/og.png") == 0) kind = SITE_CARD;
+    else if (strcmp(url, "/og.png") == 0 || strcmp(url, "/og-ro.png") == 0) kind = SITE_CARD;
     else if (strcmp(url, "/icon-192.png") == 0) { kind = ICON; icon_size = 192; }
     else if (strcmp(url, "/icon-512.png") == 0) { kind = ICON; icon_size = 512; }
     else if (strcmp(url, "/apple-touch-icon.png") == 0) { kind = ICON; icon_size = 180; }
@@ -338,8 +338,12 @@ int image_route(struct MHD_Connection *connection, const char *url, const char *
             break;
         case SITE_CARD: {
             size_t len = 0;
-            unsigned char *png = draw_card(display_host(), "Long link in, short link out.",
-                                           "Expiry, passwords, QR codes", "Short links and QR codes", g_base_url, &len);
+            int is_romanian = strcmp(url, "/og-ro.png") == 0;
+            unsigned char *png = is_romanian
+                ? draw_card(display_host(), "Intră un link lung, iese unul scurt.", "Expirare, parole, coduri QR",
+                            "Linkuri scurte și coduri QR", g_base_url, &len)
+                : draw_card(display_host(), "Long link in, short link out.", "Expiry, passwords, QR codes",
+                            "Short links and QR codes", g_base_url, &len);
             *ret_out = send_image(connection, png, len, "image/png", "public, max-age=86400", NULL);
             break;
         }

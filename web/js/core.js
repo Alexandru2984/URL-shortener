@@ -4,6 +4,19 @@ const App = (() => {
   const body = document.body;
   const byId = (id) => document.getElementById(id);
 
+  // Romanian pages load ro.js first. English texts are the keys, as in the page templates.
+  const catalog = typeof RO === 'object' ? RO : null;
+  const locale = catalog ? 'ro' : undefined;
+  function t(text, ...values) {
+    const found = (catalog && catalog.text[text]) || text;
+    return values.length ? found.replace(/\{(\d)\}/g, (match, index) => String(values[index])) : found;
+  }
+  // Romanian has three forms: 1 link, 2 linkuri, 20 de linkuri.
+  function count(number, one, other) {
+    const form = catalog ? catalog.forms[other][{ one: 0, few: 1 }[new Intl.PluralRules('ro').select(number)] ?? 2] : number === 1 ? one : other;
+    return number.toLocaleString(locale) + ' ' + form;
+  }
+
   function el(tag, props, ...children) {
     const node = document.createElement(tag);
     for (const [key, value] of Object.entries(props || {})) {
@@ -41,9 +54,9 @@ const App = (() => {
       area.select();
       const done = document.execCommand('copy');
       area.remove();
-      if (!done) { toast('Copy it by hand: ' + text); return; }
+      if (!done) { toast(t('Copy it by hand: {0}', text)); return; }
     }
-    toast(message || 'Copied');
+    toast(message || t('Copied'));
   }
 
   // Never throws for HTTP errors: callers get { ok, status, data } with a readable message.
@@ -61,13 +74,13 @@ const App = (() => {
         body: opts.body === undefined ? undefined : JSON.stringify(opts.body)
       });
     } catch (e) {
-      return { ok: false, status: 0, data: null, message: 'No connection. Check your internet and try again.' };
+      return { ok: false, status: 0, data: null, message: t('No connection. Check your internet and try again.') };
     }
     if (opts.raw && response.ok) return { ok: true, status: response.status, data: response };
     let data = null;
     try { data = await response.json(); } catch (e) { /* not JSON */ }
-    const fallback = response.status === 429 ? 'Too many requests. Wait a minute and try again.' : 'Something went wrong. Try again.';
-    return { ok: response.ok, status: response.status, data, message: response.ok ? '' : (data && data.error) || fallback };
+    const fallback = response.status === 429 ? t('Too many requests. Wait a minute and try again.') : t('Something went wrong. Try again.');
+    return { ok: response.ok, status: response.status, data, message: response.ok ? '' : (data && data.error && t(data.error)) || fallback };
   }
 
   // ---- proof of work for anonymous requests ----
@@ -134,7 +147,7 @@ const App = (() => {
   function parseTime(value) { return value ? new Date(value.replace(' ', 'T') + (value.endsWith('Z') ? '' : 'Z')) : null; }
   function formatTime(value) {
     const date = parseTime(value);
-    return date && !isNaN(date) ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    return date && !isNaN(date) ? date.toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' }) : '';
   }
   function host(url) { try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return url || ''; } }
 
@@ -162,10 +175,10 @@ const App = (() => {
         el('a', { class: 'row-title', href: '/' + item.slug, target: '_blank', rel: 'noopener' }, label),
         el('span', { class: 'row-sub' }, item.title ? item.title + ', ' + host(item.url) : item.url || '')),
       el('div', { class: 'row-actions' },
-        el('button', { type: 'button', class: 'link-button', onclick: () => copy(location.origin + '/' + item.slug) }, 'Copy'),
-        el('a', { href: '/stats/' + item.slug }, 'Stats'),
-        item.token ? el('a', { href: '/manage/' + item.slug }, 'Edit') : null,
-        onRemove ? el('button', { type: 'button', class: 'link-button', onclick: () => onRemove(item) }, 'Remove') : null));
+        el('button', { type: 'button', class: 'link-button', onclick: () => copy(location.origin + '/' + item.slug) }, t('Copy')),
+        el('a', { href: t('/stats/') + item.slug }, t('Stats')),
+        item.token ? el('a', { href: t('/manage/') + item.slug }, t('Edit')) : null,
+        onRemove ? el('button', { type: 'button', class: 'link-button', onclick: () => onRemove(item) }, t('Remove')) : null));
   }
 
   document.querySelectorAll('.nav a, .top-link').forEach((link) => {
@@ -176,5 +189,9 @@ const App = (() => {
     if (local) node.textContent = local;
   });
 
-  return { byId, el, toast, showError, copy, api, prepare, create, store, download, parseTime, formatTime, host, pressGroup, busy, linkRow };
+  // The key of a secret note is in the fragment: keep it when the language changes.
+  const language = byId('language');
+  if (language) language.addEventListener('click', () => { language.hash = location.hash; });
+
+  return { byId, el, t, count, locale, toast, showError, copy, api, prepare, create, store, download, parseTime, formatTime, host, pressGroup, busy, linkRow };
 })();

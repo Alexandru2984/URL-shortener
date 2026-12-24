@@ -279,7 +279,7 @@ static void test_images(void) {
 }
 
 static void test_pages(void) {
-    static const char *const pages[] = { "/", "/qr-code-generator", "/secret-note", "/link-checker", "/docs", "/privacy", "/links", "/admin" };
+    static const char *const pages[] = { "/", "/qr-code-generator", "/secret-note", "/link-checker", "/docs", "/privacy", "/rules", "/links", "/admin" };
     for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
         CHECK(request("GET", pages[i], "198.51.100.70", NULL, NULL) == 200);
         CHECK(has("<!doctype html>") && has("<h1>") && has("rel=\"canonical\"") && has("og:image") && !has("{{"));
@@ -353,8 +353,111 @@ static void test_misc_api(void) {
     CHECK(request("POST", "/unlock/locked-bad", ip, NULL, "{\"password\":\"pw\"}") == 403 && !has("https://later-blocked"));
 }
 
+// Copies the text between a marker and a terminator, for every occurrence of the marker.
+static const char *next_text(const char *from, const char *marker, const char *end, char *out, size_t out_len) {
+    const char *start = strstr(from, marker);
+    const char *stop = start ? strstr(start + strlen(marker), end) : NULL;
+    if (!stop) return NULL;
+    start += strlen(marker);
+    snprintf(out, out_len, "%.*s", (int)(stop - start), start);
+    return stop;
+}
+
+static void test_translations_complete(void) {
+    char text[512];
+    const struct web_asset *romanian = web_asset_find("js/ro.js");
+    CHECK(romanian != NULL);
+    const char *catalog = romanian ? (const char *)romanian->data : "";
+    int in_pages = 0;
+    int in_scripts = 0;
+    for (size_t i = 0; i < k_web_asset_count; i++) {
+        const struct web_asset *asset = &k_web_assets[i];
+        const char *cursor = (const char *)asset->data;
+        if (strncmp(asset->name, "pages/", 6) == 0) {
+            while ((cursor = next_text(cursor, "{{_", "}}", text, sizeof(text))) != NULL) {
+                if (tr(LANG_RO, text) == text) fprintf(stderr, "%s: no Romanian for \"%s\"\n", asset->name, text);
+                CHECK(tr(LANG_RO, text) != text);
+                in_pages++;
+            }
+        } else if (strncmp(asset->name, "js/", 3) == 0 && asset != romanian) {
+            while ((cursor = next_text(cursor, "t('", "'", text, sizeof(text))) != NULL) {
+                char entry[600];
+                // "toast('...", "unshift('..." and other calls that end in t( are not translations.
+                const char *call = cursor - strlen(text) - 3;
+                if (call > (const char *)asset->data && (call[-1] == '.' || (call[-1] >= 'a' && call[-1] <= 'z')) &&
+                    strncmp(call - 4, "App.", 4) != 0) continue;
+                snprintf(entry, sizeof(entry), "\n    '%s': '", text);
+                if (!strstr(catalog, entry)) fprintf(stderr, "%s: no Romanian for \"%s\"\n", asset->name, text);
+                CHECK(strstr(catalog, entry) != NULL);
+                in_scripts++;
+            }
+        }
+    }
+    CHECK(in_pages > 200 && in_scripts > 100);
+
+    // A value that the English text uses must appear once more, in the translation.
+    for (const char *line = catalog; (line = next_text(line, "\n    '", "\n", text, sizeof(text))) != NULL;) {
+        for (char digit = '0'; digit <= '2'; digit++) {
+            char mark[4] = { '{', digit, '}', '\0' };
+            const char *first = strstr(text, mark);
+            const char *second = first ? strstr(first + 3, mark) : NULL;
+            CHECK(!first || (second && !strstr(second + 3, mark)));
+        }
+    }
+
+    CHECK(lang_from_header("ro-RO,ro;q=0.9,en-US;q=0.8,en;q=0.7") == LANG_RO && lang_from_header("ro") == LANG_RO);
+    CHECK(lang_from_header("de-DE, RO;q=0.8, en;q=0.5") == LANG_RO);
+    CHECK(lang_from_header("en-US,en;q=0.9,ro;q=0.8") == LANG_EN && lang_from_header("de,fr") == LANG_EN);
+    CHECK(lang_from_header("roh,rom") == LANG_EN && lang_from_header("") == LANG_EN && lang_from_header(NULL) == LANG_EN);
+    CHECK(lang_from_header(",,;;,-ro, ,") == LANG_EN);
+}
+
+static void test_romanian_pages(void) {
+    static const char *const pages[] = { "/ro", "/ro/generator-cod-qr", "/ro/mesaj-secret", "/ro/verificare-link",
+                                         "/ro/confidentialitate", "/ro/reguli", "/ro/linkuri" };
+    const char *ip = "198.51.100.90";
+    for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
+        CHECK(request("GET", pages[i], ip, NULL, NULL) == 200 && has("<html lang=\"ro\">") && has("/assets/js/ro.js?v="));
+        CHECK(!has("{{") && !has(">Shorten<") && !has(">Privacy<"));
+    }
+    CHECK(request("GET", "/ro", ip, NULL, NULL) == 200 && has("<link rel=\"canonical\" href=\"https://c.micutu.com/ro\">"));
+    CHECK(has("hreflang=\"en\" href=\"https://c.micutu.com/\">") && has("hreflang=\"ro\" href=\"https://c.micutu.com/ro\">"));
+    CHECK(has("https://c.micutu.com/og-ro.png") && has("href=\"/ro/manifest.json\""));
+    // An indexed address has one language, whatever the browser prefers.
+    CHECK(request("GET", "/", ip, "Accept-Language: ro", NULL) == 200 && has("<html lang=\"en\">") && has("hreflang=\"ro\"") && !has("js/ro.js"));
+    CHECK(request("GET", "/docs", ip, "Accept-Language: ro", NULL) == 200 && has("<html lang=\"en\">") && !has("hreflang"));
+    CHECK(request("GET", "/og-ro.png", ip, NULL, NULL) == 200);
+    CHECK(request("GET", "/ro/manifest.json", ip, NULL, NULL) == 200 && has("\"start_url\": \"/ro\"") && has("Linkuri scurte"));
+    cJSON *manifest = cJSON_Parse(find_http_body(resp));
+    CHECK(manifest != NULL);
+    cJSON_Delete(manifest);
+    CHECK(request("GET", "/sitemap.xml", ip, NULL, NULL) == 200 && has("<loc>https://c.micutu.com/ro/verificare-link</loc>") && !has("/links<") && !has("/admin"));
+
+    // Pages of a link follow the browser, or an explicit choice.
+    CHECK(request("POST", "/shorten", ip, "X-API-Key: " ADMIN_KEY, "{\"url\":\"https://example.test/x\",\"custom_slug\":\"both\",\"password\":\"pw\"}") == 201);
+    CHECK(request("GET", "/both", ip, "Accept-Language: ro-RO", NULL) == 200 && has("Acest link are parol") && has("href=\"?lang=en\""));
+    CHECK(request("GET", "/both?lang=en", ip, "Accept-Language: ro-RO", NULL) == 200 && has("This link has a password"));
+    CHECK(request("GET", "/both", ip, NULL, NULL) == 200 && has("This link has a password") && has("href=\"?lang=ro\""));
+    CHECK(request("GET", "/ro/inspect/both", ip, NULL, NULL) == 200 && has("E nevoie de parol"));
+    CHECK(request("GET", "/ro/stats/both", ip, NULL, NULL) == 200 && has("Statistici pentru /both"));
+    CHECK(request("GET", "/ro/manage/both", ip, NULL, NULL) == 200 && has("<html lang=\"ro\">"));
+    CHECK(request("GET", "/ro/stats/both?lang=en", ip, NULL, NULL) == 302 && has("Location: https://c.micutu.com/stats/both?lang=en"));
+    CHECK(request("GET", "/ro/linkuri?lang=en", ip, NULL, NULL) == 302 && has("Location: https://c.micutu.com/links?lang=en"));
+
+    // Nothing else exists under /ro, and the names are not available for links.
+    CHECK(request("GET", "/ro/both", ip, NULL, NULL) == 404 && has("Nu e nimic"));
+    CHECK(request("GET", "/ro/stats/", ip, NULL, NULL) == 404);
+    CHECK(request("GET", "/ro/stats/a%2F..%2Fb?lang=en", ip, NULL, NULL) == 404);
+    CHECK(request("GET", "/ro/api/trends", ip, NULL, NULL) == 404);
+    CHECK(request("POST", "/shorten", ip, "X-API-Key: " ADMIN_KEY, "{\"url\":\"https://example.test/x\",\"custom_slug\":\"ro\"}") == 409 ||
+          has("invalid or reserved"));
+    CHECK(request("POST", "/shorten", ip, "X-API-Key: " ADMIN_KEY, "{\"url\":\"https://example.test/x\",\"custom_slug\":\"rules\"}") == 409 ||
+          has("invalid or reserved"));
+}
+
 int main(void) {
     struct test_server server;
+    test_translations_complete();
     if (test_server_start(&server, ADMIN_KEY)) {
         test_public_creation();
         test_management();
@@ -365,6 +468,7 @@ int main(void) {
         test_images();
         test_pages();
         test_misc_api();
+        test_romanian_pages();
     }
     test_server_stop(&server);
     if (failures != 0) return 1;

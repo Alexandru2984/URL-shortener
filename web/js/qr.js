@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const { byId, showError } = App;
+  const { byId, t, showError } = App;
   const form = byId('qrForm'), image = byId('qrImage');
   let kind = 'link';
 
@@ -39,7 +39,7 @@
   function warn() {
     const front = luminance(byId('fg').value), back = luminance(byId('bg').value);
     const ratio = (Math.max(front, back) + 0.05) / (Math.min(front, back) + 0.05);
-    showError(byId('qrWarning'), ratio < 4 ? 'These colors are too close. Many phones will not read the code.' : front > back ? 'Light on dark: some cameras will not read it. Test before printing.' : '');
+    showError(byId('qrWarning'), ratio < 4 ? t('These colors are too close. Many phones will not read the code.') : front > back ? t('Light on dark: some cameras will not read it. Test before printing.') : '');
   }
 
   const options = (format) => ({ text: content(), format, ecc: value('ecc'), shape: value('shape'), fg: byId('fg').value, bg: byId('bg').value, size: '1024' });

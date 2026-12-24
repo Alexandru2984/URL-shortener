@@ -1,9 +1,9 @@
 {
-"id": "/",
-"name": "Short links and QR codes",
-"short_name": "Short links",
-"description": "Shorten links, make QR codes and send one-time notes.",
-"start_url": "/",
+"id": "{{_/}}",
+"name": "{{_Short links and QR codes}}",
+"short_name": "{{_Short links}}",
+"description": "{{_Shorten links, make QR codes and send one-time notes.}}",
+"start_url": "{{_/}}",
 "scope": "/",
 "display": "standalone",
 "background_color": "#0f3d2e",
@@ -14,8 +14,8 @@
 {"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml"}
 ],
 "shortcuts": [
-{"name": "QR code", "url": "/qr-code-generator"},
-{"name": "Secret note", "url": "/secret-note"}
+{"name": "{{_QR code}}", "url": "{{_/qr-code-generator}}"},
+{"name": "{{_Secret note}}", "url": "{{_/secret-note}}"}
 ],
-"share_target": {"action": "/", "method": "GET", "params": {"title": "title", "text": "text", "url": "url"}}
+"share_target": {"action": "{{_/}}", "method": "GET", "params": {"title": "title", "text": "text", "url": "url"}}
 }

@@ -1,6 +1,7 @@
 #ifndef WEB_H
 #define WEB_H
 
+#include "i18n.h"
 #include <stddef.h>
 
 struct web_asset {
@@ -25,7 +26,8 @@ const struct web_asset *web_asset_find(const char *name);
 //   {{{name}}}      value inserted as is; only for markup built by the server
 //   {{>file.html}}  another page file, rendered with the same values
 //   {{@js/home.js}} versioned URL of an asset
+//   {{_Some text}}  text or address in the language of the page, inserted as is (see i18n.c)
 // Unknown names render as an empty string. The caller frees the result.
-char *web_render(const char *page, const struct web_var *vars, size_t var_count);
+char *web_render(const char *page, enum lang lang, const struct web_var *vars, size_t var_count);
 
 #endif

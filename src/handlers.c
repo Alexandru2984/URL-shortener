@@ -121,8 +121,8 @@ static int is_reserved_slug(const char *slug) {
     static const char *const reserved[] = {
         "admin", "api", "assets", "badge", "bio", "docs", "favicon.ico", "favicon.svg",
         "health", "inspect", "link-checker", "links", "manage", "manifest.json", "metrics", "n", "og",
-        "openapi.json", "p", "privacy", "qr", "qr-code-generator", "report", "robots.txt",
-        "secret-note", "shorten", "sitemap.xml", "stats", "trends", "unlock"
+        "openapi.json", "p", "privacy", "qr", "qr-code-generator", "report", "ro", "robots.txt",
+        "rules", "secret-note", "shorten", "sitemap.xml", "stats", "trends", "unlock"
     };
 
     for (size_t i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++) {
@@ -1164,6 +1164,7 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
 
     int ret = MHD_NO;
     if (page_static(connection, url, &ret)) return ret;
+    if (strcmp(url, "/ro") == 0 || strncmp(url, "/ro/", 4) == 0) return page_romanian(connection, url, client_ip);
     if (image_route(connection, url, client_ip, &ret)) return ret;
     if (strncmp(url, "/bio/", 5) == 0) return page_bio(connection, url + 5, client_ip);
     if (strncmp(url, "/p/", 3) == 0) return page_link(connection, url + 3, client_ip, LINK_PAGE_PREVIEW);

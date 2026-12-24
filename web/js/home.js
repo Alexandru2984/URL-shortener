@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const { byId, el, api, showError, store } = App;
+  const { byId, el, t, api, showError, store } = App;
   const isPublic = document.body.dataset.public === '1';
   const form = byId('one'), url = byId('url'), errorBox = byId('error'), result = byId('result');
   const host = document.body.dataset.host;
@@ -12,13 +12,14 @@
   }
 
   byId('tokenRow').hidden = isPublic;
+  byId('terms').hidden = !isPublic;
   if (isPublic) {
-    byId('ttlDefault').textContent = 'After 1 year';
+    byId('ttlDefault').textContent = t('After 1 year');
     form.addEventListener('focusin', App.prepare, { once: true });
     // A token is still useful here: it unlocks routing and tags.
     byId('routing').addEventListener('toggle', () => {
       byId('tokenRow').hidden = !byId('routing').open;
-      byId('tokenRow').querySelector('.help').textContent = 'Routing and tags need an access token.';
+      byId('tokenRow').querySelector('.help').textContent = t('Routing and tags need an access token.');
     });
   }
 
@@ -35,12 +36,12 @@
     clearTimeout(slugTimer);
     help.className = 'help';
     byId('words').disabled = Boolean(value);
-    if (!value) { help.textContent = 'Leave empty for a random one.'; return; }
+    if (!value) { help.textContent = t('Leave empty for a random one.'); return; }
     slugTimer = setTimeout(async () => {
       const reply = await api('/api/slug?value=' + encodeURIComponent(value));
       if (!reply.ok || byId('slug').value.trim() !== value) return;
       const slug = reply.data.slug;
-      help.textContent = !slug ? 'Use letters, digits and dashes.' : reply.data.available ? host + '/' + slug + ' is free.' : host + '/' + slug + ' is taken.';
+      help.textContent = !slug ? t('Use letters, digits and dashes.') : reply.data.available ? t('{0} is free.', host + '/' + slug) : t('{0} is taken.', host + '/' + slug);
       help.classList.add(reply.data.available ? 'good' : 'bad');
     }, 350);
   });
@@ -62,21 +63,21 @@
 
   function showResult(data, payload) {
     const label = host + '/' + data.slug;
-    const share = navigator.share ? el('button', { class: 'button quiet', type: 'button', onclick: () => navigator.share({ title: payload.title || label, url: data.short_url }).catch(() => {}) }, 'Share') : null;
+    const share = navigator.share ? el('button', { class: 'button quiet', type: 'button', onclick: () => navigator.share({ title: payload.title || label, url: data.short_url }).catch(() => {}) }, t('Share')) : null;
     const ticket = el('article', { class: 'ticket ticket-result' },
       el('div', { class: 'ticket-main' },
-        el('p', { class: 'kicker' }, 'Your short link'),
+        el('p', { class: 'kicker' }, t('Your short link')),
         el('a', { class: 'result-link', href: data.short_url, target: '_blank', rel: 'noopener' }, host + '/', el('wbr'), el('strong', {}, data.slug)),
         el('p', { class: 'address' }, payload.url),
         el('div', { class: 'button-row' },
-          el('button', { class: 'button', type: 'button', onclick: () => App.copy(data.short_url, 'Link copied') }, 'Copy'), share),
+          el('button', { class: 'button', type: 'button', onclick: () => App.copy(data.short_url, t('Link copied')) }, t('Copy')), share),
         el('p', { class: 'ticket-links' },
-          el('a', { href: '/manage/' + data.slug }, 'Edit'),
-          el('a', { href: '/stats/' + data.slug }, 'Statistics'),
-          el('a', { href: '/p/' + data.slug }, 'Preview'))),
+          el('a', { href: t('/manage/') + data.slug }, t('Edit')),
+          el('a', { href: t('/stats/') + data.slug }, t('Statistics')),
+          el('a', { href: '/p/' + data.slug }, t('Preview')))),
       el('div', { class: 'ticket-stub' },
-        el('img', { src: '/qr/' + data.slug + '.svg', alt: 'QR code for ' + label, width: '180', height: '180' }),
-        el('a', { href: '/qr/' + data.slug + '.png?download=1&size=1024' }, 'Download QR')));
+        el('img', { src: '/qr/' + data.slug + '.svg', alt: t('QR code for {0}', label), width: '180', height: '180' }),
+        el('a', { href: '/qr/' + data.slug + '.png?download=1&size=1024' }, t('Download QR'))));
     result.replaceChildren(ticket);
     ticket.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   }
@@ -96,11 +97,11 @@
     event.preventDefault();
     showError(errorBox, '');
     const payload = collect();
-    if (!payload.url) { showError(errorBox, 'Paste a link first.'); url.focus(); return; }
+    if (!payload.url) { showError(errorBox, t('Paste a link first.')); url.focus(); return; }
     const token = byId('token').value.trim();
-    if (!isPublic && !token) { showError(errorBox, 'Enter your access token to create a link.'); byId('token').focus(); return; }
+    if (!isPublic && !token) { showError(errorBox, t('Enter your access token to create a link.')); byId('token').focus(); return; }
     const reply = await App.busy(byId('submit'), () => App.create('/shorten', payload, token));
-    if (!reply.ok) { showError(errorBox, reply.status === 401 ? 'This access token is not valid.' : reply.message); return; }
+    if (!reply.ok) { showError(errorBox, reply.status === 401 ? t('This access token is not valid.') : reply.message); return; }
     showResult(reply.data, payload);
     remember(reply.data, payload);
     url.value = '';
@@ -113,20 +114,20 @@
     const box = byId('manyError'), token = byId('manyToken').value.trim();
     const urls = byId('urls').value.split('\n').map(normalize).filter(Boolean);
     showError(box, '');
-    if (!urls.length || urls.length > 25) { showError(box, urls.length ? 'That is ' + urls.length + ' links. The limit is 25.' : 'Paste at least one link.'); return; }
-    if (!token) { showError(box, 'Creating many links at once needs an access token.'); byId('manyToken').focus(); return; }
+    if (!urls.length || urls.length > 25) { showError(box, urls.length ? t('That is {0}. The limit is 25.', App.count(urls.length, 'link', 'links')) : t('Paste at least one link.')); return; }
+    if (!token) { showError(box, t('Creating many links at once needs an access token.')); byId('manyToken').focus(); return; }
     const tags = byId('manyTags').value.trim();
     const links = urls.map((link) => (tags ? { url: link, tags } : { url: link }));
     const reply = await App.busy(event.submitter || byId('many').querySelector('[type=submit]'), () => api('/api/bulk/shorten', { body: { links }, token }));
     if (!reply.data || !Array.isArray(reply.data.results)) { showError(box, reply.message); return; }
     byId('manyResult').replaceChildren(...reply.data.results.map((item) => {
-      if (item.error) return el('li', { class: 'row' }, el('div', { class: 'row-main' }, el('span', { class: 'row-title bad' }, item.error), el('span', { class: 'row-sub' }, item.url)));
+      if (item.error) return el('li', { class: 'row' }, el('div', { class: 'row-main' }, el('span', { class: 'row-title bad' }, t(item.error)), el('span', { class: 'row-sub' }, item.url)));
       const entry = { slug: item.slug, url: item.url, title: '', token: item.manage_token, created: new Date().toISOString() };
       store.add(entry);
       return App.linkRow(entry);
     }));
     const made = reply.data.results.filter((item) => item.short_url).map((item) => item.short_url);
-    if (made.length) byId('manyResult').append(el('li', { class: 'row' }, el('button', { class: 'button quiet', type: 'button', onclick: () => App.copy(made.join('\n'), made.length + ' links copied') }, 'Copy all')));
+    if (made.length) byId('manyResult').append(el('li', { class: 'row' }, el('button', { class: 'button quiet', type: 'button', onclick: () => App.copy(made.join('\n'), App.count(made.length, 'link copied', 'links copied')) }, t('Copy all'))));
     renderRecent();
   });
 
@@ -134,14 +135,14 @@
     event.preventDefault();
     const link = byId('checkInput').value.trim();
     // A bare ending, such as "spring-sale", belongs to this site.
-    if (/^[A-Za-z0-9-]{1,31}\+?$/.test(link)) location.href = '/inspect/' + link.replace('+', '');
-    else location.href = '/link-checker#' + encodeURIComponent(link);
+    if (/^[A-Za-z0-9-]{1,31}\+?$/.test(link)) location.href = t('/inspect/') + link.replace('+', '');
+    else location.href = t('/link-checker') + '#' + encodeURIComponent(link);
   });
 
   // Text shared from another app, or a paste anywhere on the page, goes to the main field.
   const shared = new URLSearchParams(location.search || location.hash.slice(1));
   const incoming = [shared.get('url'), shared.get('text'), shared.get('title')].filter(Boolean).join(' ').match(/https?:\/\/\S+/);
-  if (incoming) { url.value = incoming[0]; history.replaceState(null, '', '/'); }
+  if (incoming) { url.value = incoming[0]; history.replaceState(null, '', t('/')); }
   document.addEventListener('paste', (event) => {
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) || form.hidden) return;
     const text = normalize((event.clipboardData || { getData: () => '' }).getData('text'));

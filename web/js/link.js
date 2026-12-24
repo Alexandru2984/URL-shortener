@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const { byId, showError } = App;
+  const { byId, t, showError } = App;
   const dialog = byId('report'), slug = document.querySelector('[data-slug]').dataset.slug;
   byId('reportOpen').addEventListener('click', () => dialog.showModal());
   byId('reportCancel').addEventListener('click', () => dialog.close());
@@ -10,6 +10,6 @@
     if (!reply.ok) { showError(byId('reportError'), reply.message); return; }
     dialog.close();
     byId('reportOpen').disabled = true;
-    byId('reportOpen').textContent = 'Reported, thank you';
+    byId('reportOpen').textContent = t('Reported, thank you');
   });
 })();

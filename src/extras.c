@@ -129,7 +129,7 @@ int cleanup_notes(void) {
 
 static int store_report(const char *slug, const char *reason, const char *details, const char *reporter) {
     DB_GUARD();
-    int open_reports = count_rows("SELECT COUNT(*) FROM reports WHERE status = 'open';");
+    int open_reports = open_reports_count();
     if (open_reports < 0 || open_reports >= MAX_OPEN_REPORTS) return -1;
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO reports (slug, reason, details, reporter) VALUES (?, ?, ?, ?);",
@@ -149,6 +149,21 @@ int report_create(const char *slug, const char *reason, const char *details, con
     char reporter[96] = {0};
     (void)hash_visitor_ip(ip, reporter, sizeof(reporter));
     return store_report(slug, reason, details, reporter);
+}
+
+int public_link_reports(const char *slug) {
+    DB_GUARD();
+    sqlite3_stmt *stmt = NULL;
+    // A network can report a link only once: (slug, reporter) is unique. The automatic report
+    // does not count, because the phishing list is compared again on every visit.
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM reports r JOIN links l ON l.slug = r.slug "
+                               "WHERE r.slug = ? AND r.status = 'open' AND r.reporter IS NOT 'phishing-list' "
+                               "AND l.created_by = 'public';",
+                           -1, &stmt, NULL) != SQLITE_OK) return 0;
+    sqlite3_bind_text(stmt, 1, slug, -1, SQLITE_TRANSIENT);
+    int count = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : 0;
+    sqlite3_finalize(stmt);
+    return count;
 }
 
 int report_threat_links(void) {
@@ -172,6 +187,11 @@ int report_threat_links(void) {
     }
     sqlite3_finalize(stmt);
     return reported;
+}
+
+int open_reports_count(void) {
+    DB_GUARD();
+    return count_rows("SELECT COUNT(*) FROM reports WHERE status = 'open';");
 }
 
 char *reports_list_json(void) {

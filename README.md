@@ -45,6 +45,9 @@ the binary. No third-party service is contacted at run time.
 - Admin page with links, abuse reports, creator tokens, blocked domains, security log,
   snapshots and diagnostics. Prometheus metrics on `/metrics`.
 - Optional public creation without a token, protected by proof of work, limits and reports.
+  Reported anonymous links show a warning first and close after three reports.
+- Interface in English and Romanian. Public pages have an address per language (`/ro/...`);
+  pages of a link follow the browser. The admin page and the API reference are in English.
 
 ## Build
 
@@ -125,6 +128,7 @@ It speaks plain HTTP, so use it on the server or through an SSH tunnel.
 | `src/db.c`, `src/extras.c` | Links, visits, tokens and audit log; notes and reports |
 | `src/pages.c`, `src/web.c` | Pages, templates and embedded files |
 | `src/qr.c`, `src/png.c`, `src/images.c` | QR encoder, PNG writer, image routes |
+| `src/i18n.c`, `web/js/ro.js` | Romanian texts for templates and for scripts; the English text is the key |
 | `web/` | Templates, styles, scripts and fonts, embedded by `tools/embed.c` |
 
 The interface uses the Schibsted Grotesk font under the SIL Open Font License

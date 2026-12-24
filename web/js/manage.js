@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const { byId, showError, store } = App;
+  const { byId, t, showError, store } = App;
   const slug = byId('manage').dataset.slug, form = byId('form'), box = byId('error');
   const hash = location.hash.slice(1);
   const token = /^[A-Za-z0-9]{32}$/.test(hash) ? hash : store.token(slug);
@@ -8,7 +8,7 @@
   let current = null;
 
   function fail(message) {
-    byId('summary').textContent = 'These settings are private.';
+    byId('summary').textContent = t('These settings are private.');
     showError(box, message);
   }
   function fill(link) {
@@ -17,23 +17,23 @@
     byId('title').value = link.title || '';
     byId('clicks').value = link.max_clicks || '';
     byId('ttl').value = '-1';
-    byId('ttlKeep').textContent = link.expires_at ? App.formatTime(link.expires_at) : 'Never';
+    byId('ttlKeep').textContent = link.expires_at ? App.formatTime(link.expires_at) : t('Never');
     byId('ttlNever').hidden = !link.expires_at;
     byId('password').value = '';
-    byId('password').placeholder = link.has_password ? 'Set. Type a new one to change it' : 'None';
+    byId('password').placeholder = link.has_password ? t('Set. Type a new one to change it') : t('None');
     byId('clearRow').hidden = !link.has_password;
     byId('clearPassword').checked = false;
     byId('active').checked = link.is_active;
     byId('interstitial').checked = link.interstitial;
     byId('private').checked = link.stats_private;
-    byId('summary').textContent = (link.total_visits === 1 ? '1 visit' : link.total_visits + ' visits') + ' since ' + App.formatTime(link.created_at) + '.';
+    byId('summary').textContent = t('{0} since {1}.', App.count(link.total_visits, 'visit', 'visits'), App.formatTime(link.created_at));
     form.hidden = false;
     const saved = store.all().find((item) => item.slug === slug);
     store.save(saved ? store.all().map((item) => (item.slug === slug ? { ...item, url: link.url, title: link.title || '', token } : item))
       : [{ slug, url: link.url, title: link.title || '', token, created: new Date().toISOString() }, ...store.all()]);
   }
 
-  if (!token) { fail('This browser does not have the key for this link. Open the settings link you got when you created it.'); return; }
+  if (!token) { fail(t('This browser does not have the key for this link. Open the settings link you got when you created it.')); return; }
   App.api('/api/manage/' + slug, { manage: token }).then((reply) => (reply.ok ? fill(reply.data) : fail(reply.message)));
 
   form.addEventListener('submit', async (event) => {
@@ -49,13 +49,13 @@
     const reply = await App.busy(event.submitter || form.querySelector('[type=submit]'), () => App.api('/api/manage/' + slug, { method: 'PATCH', manage: token, body: changes }));
     if (!reply.ok) { showError(box, reply.message); box.scrollIntoView({ block: 'center' }); return; }
     fill(reply.data);
-    App.toast('Saved');
+    App.toast(t('Saved'));
   });
   byId('remove').addEventListener('click', async () => {
-    if (!confirm('Delete this link and its statistics? This cannot be undone.')) return;
+    if (!confirm(t('Delete this link and its statistics? This cannot be undone.'))) return;
     const reply = await App.api('/api/manage/' + slug, { method: 'DELETE', manage: token });
     if (!reply.ok) { showError(box, reply.message); return; }
     store.remove(slug);
-    location.href = '/links';
+    location.href = t('/links');
   });
 })();

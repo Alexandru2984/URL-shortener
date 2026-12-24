@@ -139,9 +139,9 @@ describe('private instance', { concurrency: 3 }, () => {
   });
   after(() => server?.stop());
 
-  for (const [name, width, colorScheme] of [['phone', 360, 'light'], ['tablet', 820, 'dark'], ['desktop', 1280, 'light']]) {
+  for (const [name, width, colorScheme] of [['small phone', 320, 'light'], ['phone', 360, 'light'], ['tablet', 820, 'dark'], ['desktop', 1280, 'light']]) {
     test(`every page fits a ${name}`, () => inBrowser(server.base, async (open) => {
-      const paths = ['/', '/qr-code-generator', '/secret-note', '/link-checker', '/docs', '/privacy', '/links', '/admin',
+      const paths = ['/', '/ro', '/ro/generator-cod-qr', '/ro/verificare-link', '/rules', '/qr-code-generator', '/secret-note', '/link-checker', '/docs', '/privacy', '/links', '/admin',
         '/locked', '/hold', '/inspect/shop', '/stats/shop', '/manage/shop', '/bio/studio', '/nothing-here'];
       const check = async (path) => {
         const page = await open(path);
@@ -289,6 +289,54 @@ describe('public instance', { concurrency: 3 }, () => {
     await page.waitForSelector('.ticket-check .bad');
     assert.ok(!page.url().includes('phish'));
   }));
+
+  test('the site works in Romanian', () => inBrowser(server.base, async (open) => {
+    // The home page keeps its address in each language; the visitor switches from the header.
+    const page = await open('/');
+    assert.equal(await page.getAttribute('html', 'lang'), 'en');
+    await page.click('#language');
+    await page.waitForURL(server.base + '/ro');
+    await page.click('#submit');
+    assert.equal(await page.textContent('#error'), 'Lipește întâi un link.');
+    await page.fill('#url', 'https://example.org/romana');
+    await page.click('#submit');
+    await page.waitForSelector('.ticket-result');
+    assert.match(await page.innerText('.ticket-result'), /linkul tău scurt/i);
+    const slug = (await page.getAttribute('.result-link', 'href')).split('/').pop();
+    for (let i = 0; i < 2; i++) await fetch(`${server.base}/${slug}`, { redirect: 'manual' });
+
+    await page.click('.ticket-links a[href^="/ro/stats/"]');
+    await page.waitForSelector('#content:not([hidden])');
+    assert.match(await page.innerText('#tiles'), /vizite în total/i);
+    await page.goto(`${server.base}/ro/manage/${slug}`);
+    await page.waitForFunction(() => document.querySelector('#summary').textContent.startsWith('2 vizite, începând cu'));
+    // Messages of the API are translated too.
+    await page.fill('#url', 'https://login.phish.test/');
+    await page.click('#form [type=submit]');
+    await page.waitForSelector('#error:not([hidden])');
+    assert.equal(await page.textContent('#error'), 'Destinația apare pe o listă de site-uri de phishing');
+
+    // Three plural forms, and the switch back to English from a page that has no fixed language.
+    assert.deepEqual(await page.evaluate(() => [1, 2, 19, 20, 101, 120].map((n) => App.count(n, 'link', 'links'))),
+      ['1 link', '2 linkuri', '19 linkuri', '20 de linkuri', '101 linkuri', '120 de linkuri']);
+    await page.click('#language');
+    await page.waitForURL(`${server.base}/manage/${slug}?lang=en`);
+    await page.waitForFunction(() => document.querySelector('#summary').textContent.startsWith('2 visits since'));
+  }, { locale: 'ro-RO', expected: [400] }));
+
+  test('changing the language keeps the key of a note', () => inBrowser(server.base, async (open) => {
+    const page = await open('/secret-note');
+    await page.fill('#note', 'cod: 1234');
+    await page.click('#noteForm [type=submit]');
+    const link = await page.textContent('#noteResult pre');
+    const reader = await open(link.replace(server.base, ''));
+    assert.match(await reader.textContent('h1'), /Cineva ți-a trimis/);
+    await reader.click('#language');
+    await reader.waitForFunction(() => document.documentElement.lang === 'en');
+    await reader.click('#noteReveal');
+    await reader.waitForSelector('#noteBody:not([hidden])');
+    assert.equal(await reader.textContent('#noteBody'), 'cod: 1234');
+  }, { locale: 'ro-RO' }));
 
   test('QR codes can be scanned', () => inBrowser(server.base, async (open) => {
     const page = await open('/qr-code-generator');

@@ -1,60 +1,61 @@
 {{>head.html}}
 <script src="{{@js/home.js}}" defer></script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"{{host}}","url":"{{canonical}}","description":"{{description}}","applicationCategory":"UtilitiesApplication","operatingSystem":"Any","image":"{{image}}","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"{{host}}","url":"{{canonical}}","description":"{{description}}","inLanguage":"{{lang}}","applicationCategory":"UtilitiesApplication","operatingSystem":"Any","image":"{{image}}","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
 </head>
 {{>header.html}}
 <main id="main">
 <section class="hero">
-<h1><span>Long link in,</span> <span>short link out.</span></h1>
-<p class="lead">Paste a link and share the short one. Add an end date, a password or a click limit when you need it.</p>
+<h1>{{_<span>Long link in,</span> <span>short link out.</span>}}</h1>
+<p class="lead">{{_Paste a link and share the short one. Add an end date, a password or a click limit when you need it.}}</p>
 
-<div class="switch" role="group" aria-label="How many links"><button type="button" aria-pressed="true" data-mode="one">One link</button><button type="button" aria-pressed="false" data-mode="many">Many links</button></div>
+<div class="switch" role="group" aria-label="{{_How many links}}"><button type="button" aria-pressed="true" data-mode="one">{{_One link}}</button><button type="button" aria-pressed="false" data-mode="many">{{_Many links}}</button></div>
 
 <form id="one" class="cutter" novalidate>
 <div class="ticket ticket-form">
 <div class="ticket-main">
-<label for="url">Your long link</label>
-<input id="url" name="url" type="url" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://example.com/a/very/long/address" required>
+<label for="url">{{_Your long link}}</label>
+<input id="url" name="url" type="url" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="{{_https://example.com/a/very/long/address}}" required>
 </div>
-<button class="ticket-stub stub-button" type="submit" id="submit"><span>Shorten</span></button>
+<button class="ticket-stub stub-button" type="submit" id="submit"><span>{{_Shorten}}</span></button>
 </div>
 <p class="form-error" id="error" role="alert" hidden></p>
-<div class="token-row" id="tokenRow" hidden><label for="token">Access token</label><input id="token" type="password" autocomplete="off" placeholder="csh_…"><p class="help">Only token holders can create links on this site.</p></div>
+<p class="help terms" id="terms" hidden>{{_Free, no account. Links to harmful sites are removed: <a href="/rules">rules</a>.}}</p>
+<div class="token-row" id="tokenRow" hidden><label for="token">{{_Access token}}</label><input id="token" type="password" autocomplete="off" placeholder="csh_…"><p class="help">{{_Only token holders can create links on this site.}}</p></div>
 
 <details class="options" id="options">
-<summary>Options</summary>
+<summary>{{_Options}}</summary>
 <div class="grid">
-<div class="field wide"><label for="slug">Custom ending</label><div class="prefix"><span>{{host}}/</span><input id="slug" name="custom_slug" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="31" placeholder="spring-sale"></div><p class="help" id="slugHelp" aria-live="polite">Leave empty for a random one.</p></div>
-<div class="field"><label for="ttl">Stops working</label><select id="ttl" name="ttl_hours"><option value="0" id="ttlDefault">Never</option><option value="1">After 1 hour</option><option value="24">After 1 day</option><option value="168">After 7 days</option><option value="720">After 30 days</option><option value="2160">After 90 days</option></select></div>
-<div class="field"><label for="clicks">Click limit</label><input id="clicks" name="max_clicks" type="number" inputmode="numeric" min="1" max="1000000" placeholder="No limit"></div>
-<div class="field"><label for="password">Password</label><input id="password" name="password" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128" placeholder="None"></div>
-<div class="field"><label for="title">Title</label><input id="title" name="title" type="text" autocomplete="off" maxlength="80" placeholder="Shown in previews"></div>
-<label class="check"><input type="checkbox" id="words"><span>Readable ending, like <em>quiet-otter-482</em></span></label>
-<label class="check"><input type="checkbox" id="interstitial"><span>Show the destination before opening it</span></label>
-<label class="check"><input type="checkbox" id="private"><span>Keep the statistics private</span></label>
+<div class="field wide"><label for="slug">{{_Custom ending}}</label><div class="prefix"><span>{{host}}/</span><input id="slug" name="custom_slug" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="31" placeholder="{{_spring-sale}}"></div><p class="help" id="slugHelp" aria-live="polite">{{_Leave empty for a random one.}}</p></div>
+<div class="field"><label for="ttl">{{_Stops working}}</label><select id="ttl" name="ttl_hours"><option value="0" id="ttlDefault">{{_Never}}</option><option value="1">{{_After 1 hour}}</option><option value="24">{{_After 1 day}}</option><option value="168">{{_After 7 days}}</option><option value="720">{{_After 30 days}}</option><option value="2160">{{_After 90 days}}</option></select></div>
+<div class="field"><label for="clicks">{{_Click limit}}</label><input id="clicks" name="max_clicks" type="number" inputmode="numeric" min="1" max="1000000" placeholder="{{_No limit}}"></div>
+<div class="field"><label for="password">{{_Password}}</label><input id="password" name="password" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128" placeholder="{{_None}}"></div>
+<div class="field"><label for="title">{{_Title}}</label><input id="title" name="title" type="text" autocomplete="off" maxlength="80" placeholder="{{_Shown in previews}}"></div>
+<label class="check"><input type="checkbox" id="words"><span>{{_Readable ending, like <em>quiet-otter-482</em>}}</span></label>
+<label class="check"><input type="checkbox" id="interstitial"><span>{{_Show the destination before opening it}}</span></label>
+<label class="check"><input type="checkbox" id="private"><span>{{_Keep the statistics private}}</span></label>
 </div>
 <details class="options nested">
-<summary>Campaign tags</summary>
+<summary>{{_Campaign tags}}</summary>
 <div class="grid">
-<div class="field"><label for="utmSource">UTM source</label><input id="utmSource" name="utm_source" type="text" maxlength="64" placeholder="newsletter"></div>
-<div class="field"><label for="utmMedium">UTM medium</label><input id="utmMedium" name="utm_medium" type="text" maxlength="64" placeholder="email"></div>
-<div class="field"><label for="utmCampaign">UTM campaign</label><input id="utmCampaign" name="utm_campaign" type="text" maxlength="64" placeholder="spring"></div>
+<div class="field"><label for="utmSource">{{_UTM source}}</label><input id="utmSource" name="utm_source" type="text" maxlength="64" placeholder="newsletter"></div>
+<div class="field"><label for="utmMedium">{{_UTM medium}}</label><input id="utmMedium" name="utm_medium" type="text" maxlength="64" placeholder="email"></div>
+<div class="field"><label for="utmCampaign">{{_UTM campaign}}</label><input id="utmCampaign" name="utm_campaign" type="text" maxlength="64" placeholder="spring"></div>
 </div>
 </details>
 <details class="options nested" id="routing">
-<summary>Routing, for token holders</summary>
+<summary>{{_Routing, for token holders}}</summary>
 <div class="grid">
-<div class="field wide"><label for="mobileUrl">On phones, open</label><input id="mobileUrl" name="mobile_url" type="url" placeholder="https://m.example.com"></div>
-<div class="field"><label for="geoCountry">Visitors from</label><input id="geoCountry" name="geo_country" type="text" maxlength="2" placeholder="RO"></div>
-<div class="field"><label for="geoUrl">open</label><input id="geoUrl" name="geo_url" type="url" placeholder="https://example.com/ro"></div>
-<div class="field"><label for="altWeight">Send this % of visits</label><input id="altWeight" name="alt_weight" type="number" min="1" max="99" placeholder="50"></div>
-<div class="field"><label for="altUrl">to</label><input id="altUrl" name="alt_url" type="url" placeholder="https://example.com/b"></div>
-<div class="field"><label for="timeStart">From hour (UTC)</label><input id="timeStart" name="time_start_hour" type="number" min="0" max="23" placeholder="9"></div>
-<div class="field"><label for="timeEnd">to hour (UTC)</label><input id="timeEnd" name="time_end_hour" type="number" min="0" max="23" placeholder="17"></div>
-<div class="field wide"><label for="timeUrl">open</label><input id="timeUrl" name="time_url" type="url" placeholder="https://example.com/office-hours"></div>
-<div class="field"><label for="tags">Tags</label><input id="tags" name="tags" type="text" placeholder="work,bio-maria"><p class="help">A tag like bio-maria publishes the link on /bio/maria.</p></div>
-<div class="field"><label for="delay">Starts after (hours)</label><input id="delay" name="activates_in_hours" type="number" min="1" max="8760" placeholder="Right away"></div>
-<div class="field"><label for="code">Redirect type</label><select id="code" name="redirect_code"><option value="302">302 temporary</option><option value="301">301 permanent</option><option value="307">307 temporary, keep method</option><option value="308">308 permanent, keep method</option></select></div>
+<div class="field wide"><label for="mobileUrl">{{_On phones, open}}</label><input id="mobileUrl" name="mobile_url" type="url" placeholder="https://m.example.com"></div>
+<div class="field"><label for="geoCountry">{{_Visitors from}}</label><input id="geoCountry" name="geo_country" type="text" maxlength="2" placeholder="RO"></div>
+<div class="field"><label for="geoUrl">{{_open}}</label><input id="geoUrl" name="geo_url" type="url" placeholder="https://example.com/ro"></div>
+<div class="field"><label for="altWeight">{{_Send this % of visits}}</label><input id="altWeight" name="alt_weight" type="number" min="1" max="99" placeholder="50"></div>
+<div class="field"><label for="altUrl">{{_to}}</label><input id="altUrl" name="alt_url" type="url" placeholder="https://example.com/b"></div>
+<div class="field"><label for="timeStart">{{_From hour (UTC)}}</label><input id="timeStart" name="time_start_hour" type="number" min="0" max="23" placeholder="9"></div>
+<div class="field"><label for="timeEnd">{{_to hour (UTC)}}</label><input id="timeEnd" name="time_end_hour" type="number" min="0" max="23" placeholder="17"></div>
+<div class="field wide"><label for="timeUrl">{{_open}}</label><input id="timeUrl" name="time_url" type="url" placeholder="https://example.com/office-hours"></div>
+<div class="field"><label for="tags">{{_Tags}}</label><input id="tags" name="tags" type="text" placeholder="work,bio-maria"><p class="help">{{_A tag like bio-maria publishes the link on /bio/maria.}}</p></div>
+<div class="field"><label for="delay">{{_Starts after (hours)}}</label><input id="delay" name="activates_in_hours" type="number" min="1" max="8760" placeholder="{{_Right away}}"></div>
+<div class="field"><label for="code">{{_Redirect type}}</label><select id="code" name="redirect_code"><option value="302">{{_302 temporary}}</option><option value="301">{{_301 permanent}}</option><option value="307">{{_307 temporary, keep method}}</option><option value="308">{{_308 permanent, keep method}}</option></select></div>
 </div>
 </details>
 </details>
@@ -62,12 +63,12 @@
 
 <form id="many" class="cutter" hidden novalidate>
 <div class="card">
-<div class="field"><label for="urls">One link per line, up to 25</label><textarea id="urls" rows="6" spellcheck="false" placeholder="https://example.com/first&#10;https://example.com/second"></textarea></div>
+<div class="field"><label for="urls">{{_One link per line, up to 25}}</label><textarea id="urls" rows="6" spellcheck="false" placeholder="https://example.com/first&#10;https://example.com/second"></textarea></div>
 <div class="grid">
-<div class="field"><label for="manyToken">Access token</label><input id="manyToken" type="password" autocomplete="off" placeholder="csh_…"></div>
-<div class="field"><label for="manyTags">Tags for all</label><input id="manyTags" type="text" placeholder="Optional"></div>
+<div class="field"><label for="manyToken">{{_Access token}}</label><input id="manyToken" type="password" autocomplete="off" placeholder="csh_…"></div>
+<div class="field"><label for="manyTags">{{_Tags for all}}</label><input id="manyTags" type="text" placeholder="{{_Optional}}"></div>
 </div>
-<button class="button" type="submit">Shorten all</button>
+<button class="button" type="submit">{{_Shorten all}}</button>
 <p class="form-error" id="manyError" role="alert" hidden></p>
 <ul class="rows" id="manyResult"></ul>
 </div>
@@ -77,35 +78,35 @@
 </section>
 
 <section class="band" id="recent" hidden>
-<div class="band-head"><h2>Made on this device</h2><a href="/links">See all</a></div>
+<div class="band-head"><h2>{{_Made on this device}}</h2><a href="{{_/links}}">{{_See all}}</a></div>
 <ul class="rows" id="recentList"></ul>
 </section>
 
 <section class="band">
-<h2>Got a link you do not trust?</h2>
-<form id="check" class="inline-form"><label class="sr" for="checkInput">Link to check</label><input id="checkInput" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="Paste any link" required><button class="button quiet" type="submit">Check</button></form>
-<p class="help">See where it really goes before you open it. For links made here you can also add a plus sign at the end, like {{host}}/example+</p>
+<h2>{{_Got a link you do not trust?}}</h2>
+<form id="check" class="inline-form"><label class="sr" for="checkInput">{{_Link to check}}</label><input id="checkInput" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="{{_Paste any link}}" required><button class="button quiet" type="submit">{{_Check}}</button></form>
+<p class="help"><span>{{_See where it really goes before you open it. For links made here you can also add a plus sign at the end, like}}</span> {{host}}/example+</p>
 </section>
 
 <section class="band">
-<h2>What each link can do</h2>
+<h2>{{_What each link can do}}</h2>
 <dl class="features">
-<div><dt>Stop on its own</dt><dd>Pick an end date or a number of clicks. A link set to one click works once and then closes.</dd></div>
-<div><dt>Ask for a password</dt><dd>Visitors see a password prompt first. The destination stays hidden until they get it right.</dd></div>
-<div><dt>Come with a QR code</dt><dd>Every link gets one as SVG and PNG. The <a href="/qr-code-generator">QR tool</a> changes its colors and shape.</dd></div>
-<div><dt>Change later</dt><dd>Printed the wrong address? Open the link's private settings page and point it somewhere else.</dd></div>
-<div><dt>Show what gets opened</dt><dd>See days, countries, devices and sources. Visitor addresses are never saved with the visits.</dd></div>
-<div><dt>Look right when shared</dt><dd>Chat apps show a card with the title and the real destination, so people know what they open.</dd></div>
+<div><dt>{{_Stop on its own}}</dt><dd>{{_Pick an end date or a number of clicks. A link set to one click works once and then closes.}}</dd></div>
+<div><dt>{{_Ask for a password}}</dt><dd>{{_Visitors see a password prompt first. The destination stays hidden until they get it right.}}</dd></div>
+<div><dt>{{_Come with a QR code}}</dt><dd>{{_Every link gets one as SVG and PNG. The <a href="/qr-code-generator">QR tool</a> changes its colors and shape.}}</dd></div>
+<div><dt>{{_Change later}}</dt><dd>{{_Printed the wrong address? Open the link's private settings page and point it somewhere else.}}</dd></div>
+<div><dt>{{_Show what gets opened}}</dt><dd>{{_See days, countries, devices and sources. Visitor addresses are never saved with the visits.}}</dd></div>
+<div><dt>{{_Look right when shared}}</dt><dd>{{_Chat apps show a card with the title and the real destination, so people know what they open.}}</dd></div>
 </dl>
 </section>
 
 <section class="band">
-<h2>Questions</h2>
+<h2>{{_Questions}}</h2>
 <div class="faq">
-<details><summary>Do short links expire?</summary><p>Only if you ask for it, or after one year for links made without an access token. You can extend a link from its settings page.</p></details>
-<details><summary>Where is my list of links kept?</summary><p>In this browser. There is no account, so nobody else can see the list. If you clear your browsing data the links keep working, but you lose the keys that let you edit them. Export the list from <a href="/links">My links</a> to keep a copy.</p></details>
-<details><summary>What does the site record about visitors?</summary><p>The time, country, type of device and the site they came from. Addresses are turned into a code that cannot be reversed. The <a href="/privacy">privacy page</a> has the full list.</p></details>
-<details><summary>Someone sent me a suspicious link. What now?</summary><p>Add a plus sign at the end to see where it goes, then use the report button on that page.</p></details>
+<details><summary>{{_Do short links expire?}}</summary><p>{{_Only if you ask for it, or after one year for links made without an access token. You can extend a link from its settings page.}}</p></details>
+<details><summary>{{_Where is my list of links kept?}}</summary><p>{{_In this browser. There is no account, so nobody else can see the list. If you clear your browsing data the links keep working, but you lose the keys that let you edit them. Export the list from <a href="/links">My links</a> to keep a copy.}}</p></details>
+<details><summary>{{_What does the site record about visitors?}}</summary><p>{{_The time, country, type of device and the site they came from. Addresses are turned into a code that cannot be reversed. The <a href="/privacy">privacy page</a> has the full list.}}</p></details>
+<details><summary>{{_Someone sent me a suspicious link. What now?}}</summary><p>{{_Add a plus sign at the end to see where it goes, then use the report button on that page.}}</p></details>
 </div>
 </section>
 </main>

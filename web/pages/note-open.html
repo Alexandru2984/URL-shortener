@@ -4,10 +4,10 @@
 {{>header.html}}
 <main id="main" class="center">
 <section class="card message" id="noteOpen" data-id="{{id}}">
-<h1>Someone sent you a secret note</h1>
-<p id="noteText">You can open it once. It is deleted from the server as soon as you do.</p>
+<h1>{{_Someone sent you a secret note}}</h1>
+<p id="noteText">{{_You can open it once. It is deleted from the server as soon as you do.}}</p>
 <pre id="noteBody" hidden></pre>
-<div class="button-row"><button class="button" type="button" id="noteReveal">Open the note</button><button class="button quiet" type="button" id="noteCopy" hidden>Copy</button></div>
+<div class="button-row"><button class="button" type="button" id="noteReveal">{{_Open the note}}</button><button class="button quiet" type="button" id="noteCopy" hidden>{{_Copy}}</button></div>
 <p class="form-error" id="noteError" role="alert" hidden></p>
 </section>
 </main>

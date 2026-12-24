@@ -1,4 +1,5 @@
 #include "web.h"
+#include "i18n.h"
 #include "strbuf.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,8 +21,8 @@ static const char *find_var(const char *name, const struct web_var *vars, size_t
     return "";
 }
 
-static void render_into(struct strbuf *out, const char *page, const struct web_var *vars,
-                        size_t count, int depth) {
+static void render_into(struct strbuf *out, const char *page, enum lang lang,
+                        const struct web_var *vars, size_t count, int depth) {
     char path[96];
     snprintf(path, sizeof(path), "pages/%s", page);
     const struct web_asset *asset = web_asset_find(path);
@@ -38,7 +39,7 @@ static void render_into(struct strbuf *out, const char *page, const struct web_v
         const char *start = open + (raw ? 3 : 2);
         const char *close = strstr(start, raw ? "}}}" : "}}");
         size_t len = close ? (size_t)(close - start) : 0;
-        char tag[80];
+        char tag[512];
         if (!close || len == 0 || len >= sizeof(tag)) {
             out->failed = 1;
             return;
@@ -49,7 +50,9 @@ static void render_into(struct strbuf *out, const char *page, const struct web_v
         if (raw) {
             strbuf_puts(out, find_var(tag, vars, count));
         } else if (tag[0] == '>') {
-            render_into(out, tag + 1, vars, count, depth + 1);
+            render_into(out, tag + 1, lang, vars, count, depth + 1);
+        } else if (tag[0] == '_') {
+            strbuf_puts(out, tr(lang, tag + 1));
         } else if (tag[0] == '@') {
             const struct web_asset *target = web_asset_find(tag + 1);
             if (!target) out->failed = 1;
@@ -62,8 +65,8 @@ static void render_into(struct strbuf *out, const char *page, const struct web_v
     strbuf_puts(out, cursor);
 }
 
-char *web_render(const char *page, const struct web_var *vars, size_t var_count) {
+char *web_render(const char *page, enum lang lang, const struct web_var *vars, size_t var_count) {
     struct strbuf out = {0};
-    render_into(&out, page, vars, var_count, 0);
+    render_into(&out, page, lang, vars, var_count, 0);
     return strbuf_take(&out);
 }
