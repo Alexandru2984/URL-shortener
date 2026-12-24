@@ -1,0 +1,7 @@
+{
+  "name": "shortener-browser-tests",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test browser.test.mjs" },
+  "devDependencies": { "jsqr": "1.4.0", "playwright-core": "1.65.1" }
+}

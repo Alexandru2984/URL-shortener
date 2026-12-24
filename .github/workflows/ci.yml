@@ -50,3 +50,15 @@ jobs:
         run: |
           for file in web/js/*.js; do node --check "$file"; done
           node tests/pow_worker.mjs
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install --yes $PACKAGES
+      - name: Build
+        run: make -j4
+      - name: Interface tests in Chrome
+        run: make test-browser

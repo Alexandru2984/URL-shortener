@@ -25,3 +25,6 @@ Thumbs.db
 
 # Generated from web/ at build time
 src/web_assets.c
+
+# Browser test dependencies
+tests/browser/node_modules/

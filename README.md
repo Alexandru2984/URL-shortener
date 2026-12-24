@@ -56,6 +56,7 @@ make
 | `make check` | Tests and `cppcheck` |
 | `make test-sanitize` | The same tests under AddressSanitizer and UBSan |
 | `node tests/pow_worker.mjs` | Check the browser proof-of-work script |
+| `make test-browser` | Interface tests in Chrome, needs Node.js |
 
 Run it locally:
 

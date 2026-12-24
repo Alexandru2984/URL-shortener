@@ -31,7 +31,7 @@ SANITIZE_TARGET := $(BIN_DIR)/shortener-asan
 SANITIZE_OBJS := $(SRCS:$(SRC_DIR)/%.c=$(BUILD_DIR)/asan/%.o)
 SANITIZE_TESTS := $(TESTS:$(BUILD_DIR)/%=$(BUILD_DIR)/asan/%)
 
-.PHONY: all clean run test check lint sanitize test-sanitize
+.PHONY: all clean run test check lint sanitize test-sanitize test-browser
 
 all: $(TARGET) $(CLI_TARGET)
 
@@ -79,6 +79,11 @@ sanitize: $(SANITIZE_TARGET)
 
 test-sanitize: $(SANITIZE_TESTS)
 	@set -e; for test in $(SANITIZE_TESTS); do $$test; done
+
+# Needs Node.js and Chrome. Set CHROME to the path of another Chromium-based browser.
+test-browser: $(TARGET)
+	npm --prefix tests/browser ci --ignore-scripts --no-audit --no-fund
+	npm --prefix tests/browser test
 
 run: $(TARGET)
 	./$(TARGET)

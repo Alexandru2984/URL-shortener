@@ -79,7 +79,6 @@ error; uptime was wrong; social cards were SVG, which networks do not show.
   guessing, but also lets an attacker with over a hundred addresses block that link for a while.
 - The destination of a link is not checked against reputation lists, because the service has no
   outbound access. Public creation therefore depends on reports and on the blocklist.
-- Browser tests are not part of CI.
 - Cloudflare adds an inline script to pages. The vhost allows it with a per-request nonce, so
   no other inline script runs.
 
