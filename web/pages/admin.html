@@ -1,0 +1,35 @@
+{{>head.html}}
+<script src="{{@js/admin.js}}" defer></script>
+</head>
+{{>header.html}}
+<main id="main">
+<section class="hero compact"><h1>Admin</h1><p class="lead" id="lead">The key stays in this tab and is forgotten when you close it.</p></section>
+<section class="narrow" id="login"><form id="loginForm" class="card"><div class="field"><label for="key">Admin key</label><input id="key" type="password" autocomplete="current-password" required></div><button class="button" type="submit">Open</button><p class="form-error" id="loginError" role="alert" hidden></p></form></section>
+<section class="band" id="panel" hidden>
+<dl class="tiles" id="totals"></dl>
+<div class="switch scroll" role="group" aria-label="Section"><button type="button" aria-pressed="true" data-tab="links">Links</button><button type="button" aria-pressed="false" data-tab="reports">Reports</button><button type="button" aria-pressed="false" data-tab="tokens">Tokens</button><button type="button" aria-pressed="false" data-tab="domains">Blocked domains</button><button type="button" aria-pressed="false" data-tab="audit">Security log</button><button type="button" aria-pressed="false" data-tab="system">System</button></div>
+<p class="form-error" id="panelError" role="alert" hidden></p>
+<div data-panel="links">
+<form class="toolbar" id="filters"><label class="sr" for="q">Search</label><input id="q" type="search" placeholder="Search"><label class="sr" for="tag">Tag</label><input id="tag" type="text" placeholder="Tag"><label class="sr" for="status">Status</label><select id="status"><option value="">All</option><option value="active">Active</option><option value="expired">Expired</option><option value="disabled">Disabled</option></select><button class="button quiet" type="submit">Filter</button></form>
+<div class="toolbar"><button class="button quiet" type="button" data-bulk="enable">Enable selected</button><button class="button quiet" type="button" data-bulk="disable">Disable selected</button><button class="button danger" type="button" data-bulk="delete">Delete selected</button></div>
+<div class="table"><table><thead><tr><th><span class="sr">Select</span></th><th>Link</th><th>Destination</th><th>State</th><th>Visits</th><th><span class="sr">Actions</span></th></tr></thead><tbody id="linkRows"></tbody></table></div>
+<div class="toolbar"><button class="button quiet" type="button" id="exportCsv">Export CSV</button><button class="button quiet" type="button" id="backup">Download snapshot</button><button class="button quiet" type="button" id="restore">Restore snapshot</button><input id="restoreFile" type="file" accept="application/json,.json" hidden><button class="button quiet" type="button" id="cleanup">Delete expired links</button></div>
+</div>
+<div data-panel="reports" hidden><div class="table"><table><thead><tr><th>Link</th><th>Reason</th><th>Received</th><th>State</th><th><span class="sr">Actions</span></th></tr></thead><tbody id="reportRows"></tbody></table></div></div>
+<div data-panel="tokens" hidden>
+<form class="card" id="tokenForm"><h2 class="small">New creator token</h2><p class="help">It can create links and notes, and nothing else.</p><div class="grid"><div class="field"><label for="tokenName">Name</label><input id="tokenName" type="text" maxlength="64" required></div><div class="field"><label for="tokenDays">Valid for (days)</label><input id="tokenDays" type="number" min="1" max="3650" placeholder="No end date"></div></div><button class="button" type="submit">Create token</button><div id="newToken" hidden></div></form>
+<div class="table"><table><thead><tr><th>Name</th><th>Starts with</th><th>Expires</th><th>Used</th><th><span class="sr">Actions</span></th></tr></thead><tbody id="tokenRows"></tbody></table></div></div>
+<div data-panel="domains" hidden>
+<form class="card" id="domainForm"><h2 class="small">Block a domain</h2><p class="help">Use *.example.com to include every subdomain. Existing links to it stop working at once.</p><div class="grid"><div class="field"><label for="pattern">Domain</label><input id="pattern" type="text" required autocapitalize="none" spellcheck="false"></div><div class="field"><label for="domainReason">Reason</label><input id="domainReason" type="text" maxlength="200"></div></div><button class="button" type="submit">Block</button></form>
+<div class="table"><table><thead><tr><th>Domain</th><th>Reason</th><th>Since</th><th><span class="sr">Actions</span></th></tr></thead><tbody id="domainRows"></tbody></table></div></div>
+<div data-panel="audit" hidden><div class="table"><table><thead><tr><th>Time</th><th>Event</th><th>Who</th><th>Target</th><th>Details</th></tr></thead><tbody id="auditRows"></tbody></table></div></div>
+<div data-panel="system" hidden><dl class="facts card" id="systemFacts"></dl><div class="toolbar"><button class="button quiet" type="button" id="maintenance">Clean up and optimize the database</button></div><pre id="metrics"></pre></div>
+</section>
+<dialog id="edit" aria-labelledby="editTitle"><form id="editForm" method="dialog"><h2 id="editTitle">Edit</h2>
+<div class="field"><label for="eUrl">Destination</label><input id="eUrl" type="url" required></div>
+<div class="field"><label for="eMobile">On phones, open</label><input id="eMobile" type="url"></div>
+<div class="grid"><div class="field"><label for="eTitle">Title</label><input id="eTitle" type="text" maxlength="160"></div><div class="field"><label for="eTags">Tags</label><input id="eTags" type="text" maxlength="128"></div><div class="field"><label for="eClicks">Click limit, 0 for none</label><input id="eClicks" type="number" min="0" max="1000000"></div><div class="field"><label for="eTtl">Hours until it stops</label><input id="eTtl" type="number" min="0" max="8760" placeholder="Keep; 0 for never"></div><div class="field"><label for="ePassword">New password</label><input id="ePassword" type="text" autocomplete="off" maxlength="128" placeholder="Keep as it is"></div><div class="field"><label for="eActive">State</label><select id="eActive"><option value="1">Active</option><option value="0">Disabled</option></select></div><label class="check"><input id="eClear" type="checkbox"><span>Remove the password</span></label></div>
+<p class="form-error" id="editError" role="alert" hidden></p>
+<div class="button-row"><button class="button" type="submit">Save</button><button class="button quiet" type="button" id="editCancel">Cancel</button></div></form></dialog>
+</main>
+{{>footer.html}}

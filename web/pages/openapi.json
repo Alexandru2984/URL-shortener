@@ -1,0 +1,1631 @@
+{
+ "openapi": "3.0.3",
+ "info": {
+  "title": "Short link API",
+  "version": "3.0.0",
+  "description": "Create short links, QR codes and one-time notes, and read statistics."
+ },
+ "servers": [
+  {
+   "url": "{{base}}"
+  }
+ ],
+ "paths": {
+  "/shorten": {
+   "post": {
+    "summary": "Create a short link",
+    "responses": {
+     "201": {
+      "description": "Created. manage_token is shown only once"
+     },
+     "400": {
+      "description": "Invalid input"
+     },
+     "401": {
+      "description": "Invalid or missing token"
+     },
+     "409": {
+      "description": "The custom slug is taken"
+     },
+     "428": {
+      "description": "Anonymous creation: solve the attached challenge and retry"
+     },
+     "429": {
+      "description": "Rate limit"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     },
+     {
+      "CreatorToken": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Link"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "description": "Repeating a key within 24 hours returns the same link",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/api/bulk/shorten": {
+   "post": {
+    "summary": "Create up to 25 links",
+    "responses": {
+     "201": {
+      "description": "One result per input, in order, each with a slug or an error"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     },
+     {
+      "CreatorToken": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "links"
+        ],
+        "properties": {
+         "links": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 25,
+          "items": {
+           "$ref": "#/components/schemas/Link"
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/challenge": {
+   "get": {
+    "summary": "Get a proof-of-work challenge for anonymous creation",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    }
+   }
+  },
+  "/api/slug": {
+   "get": {
+    "summary": "Check whether a custom slug is free",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "parameters": [
+     {
+      "name": "value",
+      "in": "query",
+      "description": "Wanted name",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/api/manage/{slug}": {
+   "get": {
+    "summary": "Read the settings of a link",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "ManageToken": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   },
+   "patch": {
+    "summary": "Change the fields present in the body",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "ManageToken": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/LinkUpdate"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Delete a link",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "ManageToken": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/unlock/{slug}": {
+   "post": {
+    "summary": "Open a password-protected link",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "password"
+        ],
+        "properties": {
+         "password": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/api/inspect/{slug}": {
+   "get": {
+    "summary": "See where a link goes without opening it",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/api/stats/{slug}": {
+   "get": {
+    "summary": "Read statistics",
+    "responses": {
+     "200": {
+      "description": "Success"
+     },
+     "403": {
+      "description": "The owner keeps them private"
+     }
+    },
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "days",
+      "in": "query",
+      "description": "Limit every section to the last days",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 365
+      }
+     }
+    ]
+   }
+  },
+  "/api/stats/{slug}/export.csv": {
+   "get": {
+    "summary": "Export statistics as CSV",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/qr/{slug}.svg": {
+   "get": {
+    "summary": "QR code of a link as SVG",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "theme",
+      "in": "query",
+      "description": "Color preset",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "dark",
+        "cyber",
+        "emerald",
+        "sunset"
+       ]
+      }
+     },
+     {
+      "name": "fg",
+      "in": "query",
+      "description": "Code color, RRGGBB",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "bg",
+      "in": "query",
+      "description": "Background color, RRGGBB",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "ecc",
+      "in": "query",
+      "description": "Error correction level",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "L",
+        "M",
+        "Q",
+        "H"
+       ]
+      }
+     },
+     {
+      "name": "shape",
+      "in": "query",
+      "description": "Module shape, SVG only",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "square",
+        "rounded",
+        "dots"
+       ]
+      }
+     },
+     {
+      "name": "border",
+      "in": "query",
+      "description": "Quiet zone in modules",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 12
+      }
+     },
+     {
+      "name": "size",
+      "in": "query",
+      "description": "Largest width in pixels, PNG only",
+      "schema": {
+       "type": "integer",
+       "minimum": 64,
+       "maximum": 1600
+      }
+     },
+     {
+      "name": "download",
+      "in": "query",
+      "description": "Set to 1 to download the file",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/qr/{slug}.png": {
+   "get": {
+    "summary": "QR code of a link as PNG",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "theme",
+      "in": "query",
+      "description": "Color preset",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "dark",
+        "cyber",
+        "emerald",
+        "sunset"
+       ]
+      }
+     },
+     {
+      "name": "fg",
+      "in": "query",
+      "description": "Code color, RRGGBB",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "bg",
+      "in": "query",
+      "description": "Background color, RRGGBB",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "ecc",
+      "in": "query",
+      "description": "Error correction level",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "L",
+        "M",
+        "Q",
+        "H"
+       ]
+      }
+     },
+     {
+      "name": "shape",
+      "in": "query",
+      "description": "Module shape, SVG only",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "square",
+        "rounded",
+        "dots"
+       ]
+      }
+     },
+     {
+      "name": "border",
+      "in": "query",
+      "description": "Quiet zone in modules",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 12
+      }
+     },
+     {
+      "name": "size",
+      "in": "query",
+      "description": "Largest width in pixels, PNG only",
+      "schema": {
+       "type": "integer",
+       "minimum": 64,
+       "maximum": 1600
+      }
+     },
+     {
+      "name": "download",
+      "in": "query",
+      "description": "Set to 1 to download the file",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/api/qr": {
+   "post": {
+    "summary": "QR code for any text",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "text"
+        ],
+        "properties": {
+         "text": {
+          "type": "string",
+          "maxLength": 600
+         },
+         "format": {
+          "type": "string",
+          "enum": [
+           "svg",
+           "png"
+          ]
+         },
+         "fg": {
+          "type": "string"
+         },
+         "bg": {
+          "type": "string"
+         },
+         "ecc": {
+          "type": "string",
+          "enum": [
+           "L",
+           "M",
+           "Q",
+           "H"
+          ]
+         },
+         "shape": {
+          "type": "string",
+          "enum": [
+           "square",
+           "rounded",
+           "dots"
+          ]
+         },
+         "size": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/og/{slug}.png": {
+   "get": {
+    "summary": "Social preview card, 1200x630",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/badge/{slug}.svg": {
+   "get": {
+    "summary": "Badge with live numbers",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "metric",
+      "in": "query",
+      "description": "What to show",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "visits",
+        "unique",
+        "status"
+       ]
+      }
+     },
+     {
+      "name": "label",
+      "in": "query",
+      "description": "Text on the left",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "color",
+      "in": "query",
+      "description": "Accent",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "emerald",
+        "amber",
+        "rose",
+        "violet"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "/api/notes": {
+   "post": {
+    "summary": "Store an encrypted one-time note",
+    "responses": {
+     "201": {
+      "description": "Created"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     },
+     {
+      "CreatorToken": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "ciphertext"
+        ],
+        "properties": {
+         "ciphertext": {
+          "type": "string",
+          "maxLength": 8000,
+          "description": "base64url(12-byte nonce).base64url(AES-GCM output)"
+         },
+         "ttl_hours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 168
+         },
+         "pow": {
+          "$ref": "#/components/schemas/ProofOfWork"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/notes/{id}/open": {
+   "post": {
+    "summary": "Read a note and delete it",
+    "responses": {
+     "200": {
+      "description": "Success"
+     },
+     "410": {
+      "description": "Already read or expired"
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "description": "Note ID",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/api/report": {
+   "post": {
+    "summary": "Report an abusive link",
+    "responses": {
+     "201": {
+      "description": "Received"
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "slug",
+         "reason"
+        ],
+        "properties": {
+         "slug": {
+          "type": "string"
+         },
+         "reason": {
+          "type": "string",
+          "enum": [
+           "phishing",
+           "malware",
+           "spam",
+           "illegal",
+           "other"
+          ]
+         },
+         "details": {
+          "type": "string",
+          "maxLength": 500
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/bio/{name}": {
+   "get": {
+    "summary": "Links published on a /bio page",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "description": "Page name",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/bio/{name}.vcf": {
+   "get": {
+    "summary": "Bio page as a contact card",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "description": "Page name",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/api/trends": {
+   "get": {
+    "summary": "Site-wide totals",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    }
+   }
+  },
+  "/{slug}": {
+   "get": {
+    "summary": "Open a short link",
+    "responses": {
+     "302": {
+      "description": "Redirect to the destination"
+     },
+     "404": {
+      "description": "Unknown link"
+     },
+     "410": {
+      "description": "Expired or used up"
+     }
+    },
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Delete a link as administrator",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/api/admin/links": {
+   "get": {
+    "summary": "List links",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "q",
+      "in": "query",
+      "description": "Search",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "tag",
+      "in": "query",
+      "description": "Exact tag",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "status",
+      "in": "query",
+      "description": "State",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "active",
+        "expired",
+        "disabled"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "/api/admin/links/{slug}": {
+   "put": {
+    "summary": "Replace the settings of a link",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/LinkUpdate"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "slug",
+      "in": "path",
+      "required": true,
+      "description": "Slug of the short link",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/api/admin/bulk-action": {
+   "post": {
+    "summary": "Enable, disable or delete up to 50 links",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "action",
+         "slugs"
+        ],
+        "properties": {
+         "action": {
+          "type": "string",
+          "enum": [
+           "enable",
+           "disable",
+           "delete"
+          ]
+         },
+         "slugs": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/admin/reports": {
+   "get": {
+    "summary": "List abuse reports",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/reports/{id}": {
+   "post": {
+    "summary": "Settle a report",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "action"
+        ],
+        "properties": {
+         "action": {
+          "type": "string",
+          "enum": [
+           "disable",
+           "dismiss"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "description": "Report ID",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/api/admin/tokens": {
+   "get": {
+    "summary": "List creator tokens",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ]
+   },
+   "post": {
+    "summary": "Create a creator token",
+    "responses": {
+     "201": {
+      "description": "Created. The token is shown only once"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "name"
+        ],
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "ttl_days": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3650
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/admin/tokens/{id}": {
+   "delete": {
+    "summary": "Revoke a creator token",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "description": "Token ID",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/api/admin/blacklist": {
+   "get": {
+    "summary": "List blocked domains",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ]
+   },
+   "post": {
+    "summary": "Block a domain or *.domain",
+    "responses": {
+     "201": {
+      "description": "Added"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "pattern"
+        ],
+        "properties": {
+         "pattern": {
+          "type": "string"
+         },
+         "reason": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/admin/blacklist/{pattern}": {
+   "delete": {
+    "summary": "Unblock a domain",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "pattern",
+      "in": "path",
+      "required": true,
+      "description": "Domain pattern",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/api/admin/audit": {
+   "get": {
+    "summary": "Latest security events",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/system": {
+   "get": {
+    "summary": "Runtime diagnostics",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/export.csv": {
+   "get": {
+    "summary": "Export links as CSV",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/backup.json": {
+   "get": {
+    "summary": "Export a full snapshot, including password hashes",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/restore": {
+   "post": {
+    "summary": "Restore a snapshot; existing slugs are kept",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/admin/cleanup": {
+   "post": {
+    "summary": "Delete expired links",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/admin/maintenance": {
+   "post": {
+    "summary": "Clean up and optimize the database",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/metrics": {
+   "get": {
+    "summary": "Prometheus metrics",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    },
+    "security": [
+     {
+      "AdminKey": []
+     }
+    ]
+   }
+  },
+  "/health": {
+   "get": {
+    "summary": "Health check",
+    "responses": {
+     "200": {
+      "description": "Success"
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "securitySchemes": {
+   "AdminKey": {
+    "type": "apiKey",
+    "in": "header",
+    "name": "X-API-Key",
+    "description": "Administrator key"
+   },
+   "CreatorToken": {
+    "type": "apiKey",
+    "in": "header",
+    "name": "X-Creator-Token",
+    "description": "csh_ token that can only create links and notes"
+   },
+   "ManageToken": {
+    "type": "apiKey",
+    "in": "header",
+    "name": "X-Manage-Token",
+    "description": "Returned once when a link is created"
+   }
+  },
+  "schemas": {
+   "ProofOfWork": {
+    "type": "object",
+    "description": "Find digits such that SHA-256(challenge + ':' + solution) starts with the requested number of zero bits",
+    "properties": {
+     "challenge": {
+      "type": "string"
+     },
+     "solution": {
+      "type": "string"
+     }
+    }
+   },
+   "Link": {
+    "type": "object",
+    "required": [
+     "url"
+    ],
+    "properties": {
+     "url": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 2048
+     },
+     "custom_slug": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "Turned into lower-case letters, digits and dashes"
+     },
+     "slug_style": {
+      "type": "string",
+      "enum": [
+       "random",
+       "words"
+      ]
+     },
+     "ttl_hours": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8760
+     },
+     "max_clicks": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+     },
+     "activates_in_hours": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8760
+     },
+     "password": {
+      "type": "string",
+      "maxLength": 128
+     },
+     "title": {
+      "type": "string",
+      "maxLength": 160
+     },
+     "tags": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "Comma-separated. A tag bio-<name> publishes the link on /bio/<name>"
+     },
+     "mobile_url": {
+      "type": "string"
+     },
+     "alt_url": {
+      "type": "string"
+     },
+     "alt_weight": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 99
+     },
+     "geo_country": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 2
+     },
+     "geo_url": {
+      "type": "string"
+     },
+     "time_url": {
+      "type": "string"
+     },
+     "time_start_hour": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 23
+     },
+     "time_end_hour": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 23
+     },
+     "redirect_code": {
+      "type": "integer",
+      "enum": [
+       301,
+       302,
+       307,
+       308
+      ]
+     },
+     "interstitial": {
+      "type": "boolean"
+     },
+     "forward_query": {
+      "type": "boolean"
+     },
+     "stats_private": {
+      "type": "boolean"
+     },
+     "utm_source": {
+      "type": "string"
+     },
+     "utm_medium": {
+      "type": "string"
+     },
+     "utm_campaign": {
+      "type": "string"
+     },
+     "pow": {
+      "$ref": "#/components/schemas/ProofOfWork"
+     }
+    }
+   },
+   "LinkUpdate": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 2048
+     },
+     "ttl_hours": {
+      "type": "integer",
+      "minimum": -1,
+      "maximum": 8760,
+      "description": "-1 keeps the current end date, 0 removes it"
+     },
+     "max_clicks": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+     },
+     "password": {
+      "type": "string",
+      "maxLength": 128
+     },
+     "title": {
+      "type": "string",
+      "maxLength": 160
+     },
+     "tags": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "Comma-separated. A tag bio-<name> publishes the link on /bio/<name>"
+     },
+     "mobile_url": {
+      "type": "string"
+     },
+     "alt_url": {
+      "type": "string"
+     },
+     "alt_weight": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 99
+     },
+     "geo_country": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 2
+     },
+     "geo_url": {
+      "type": "string"
+     },
+     "interstitial": {
+      "type": "boolean"
+     },
+     "stats_private": {
+      "type": "boolean"
+     },
+     "is_active": {
+      "type": "boolean"
+     }
+    }
+   }
+  }
+ }
+}

@@ -4,7 +4,7 @@ CPPFLAGS := -I./src -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -D_FORTIFY_SOURC
 CFLAGS := -std=c17 -O2 -g -Wall -Wextra -Werror -Wconversion -Wshadow -Wformat=2 \
           -Wstrict-prototypes -Werror=implicit-function-declaration -fstack-protector-strong -fPIE
 LDFLAGS := -pie -Wl,-z,relro,-z,now
-LDLIBS := -lmicrohttpd -lsqlite3 -lcjson -lcrypto -pthread
+LDLIBS := -lmicrohttpd -lsqlite3 -lcjson -lcrypto -lz -pthread
 DEPFLAGS := -MMD -MP
 
 SRC_DIR := src
@@ -12,18 +12,26 @@ BIN_DIR := bin
 TEST_DIR := tests
 BUILD_DIR := build
 
-SRCS := $(wildcard $(SRC_DIR)/*.c)
+# Everything under web/ is compiled into the binary as src/web_assets.c.
+WEB_FILES := $(sort $(wildcard web/*.svg web/pages/* web/css/* web/js/* web/fonts/*))
+WEB_ASSETS := $(SRC_DIR)/web_assets.c
+EMBED := $(BUILD_DIR)/embed
+
+SRCS := $(sort $(wildcard $(SRC_DIR)/*.c) $(WEB_ASSETS))
 OBJS := $(SRCS:.c=.o)
-DEPS := $(OBJS:.o=.d)
+LIB_OBJS := $(filter-out $(SRC_DIR)/main.o,$(OBJS))
 TARGET := $(BIN_DIR)/shortener
 CLI_TARGET := $(BIN_DIR)/shortener-cli
 
-TEST_UTILS := $(BUILD_DIR)/test_utils
-TEST_DB := $(BUILD_DIR)/test_db
-TEST_HTTP := $(BUILD_DIR)/test_http
-SANITIZE_TARGET := $(BIN_DIR)/shortener-asan
+TESTS := $(patsubst $(TEST_DIR)/%.c,$(BUILD_DIR)/%,$(wildcard $(TEST_DIR)/test_*.c))
 
-.PHONY: all clean run test check sanitize
+SANITIZE_FLAGS := -std=c17 -O1 -g3 -Wall -Wextra -Werror -fno-omit-frame-pointer -fsanitize=address,undefined \
+                  -fno-sanitize-recover=undefined
+SANITIZE_TARGET := $(BIN_DIR)/shortener-asan
+SANITIZE_OBJS := $(SRCS:$(SRC_DIR)/%.c=$(BUILD_DIR)/asan/%.o)
+SANITIZE_TESTS := $(TESTS:$(BUILD_DIR)/%=$(BUILD_DIR)/asan/%)
+
+.PHONY: all clean run test check lint sanitize test-sanitize
 
 all: $(TARGET) $(CLI_TARGET)
 
@@ -33,40 +41,50 @@ $(TARGET): $(OBJS) | $(BIN_DIR)
 $(CLI_TARGET): tools/shortener_cli.c | $(BIN_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< -lcjson
 
+$(EMBED): tools/embed.c | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $<
+
+$(WEB_ASSETS): $(EMBED) $(WEB_FILES)
+	$(EMBED) web $@ $(WEB_FILES)
+
 $(SRC_DIR)/%.o: $(SRC_DIR)/%.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-$(BIN_DIR) $(BUILD_DIR):
+$(BIN_DIR) $(BUILD_DIR) $(BUILD_DIR)/asan:
 	mkdir -p $@
 
-$(TEST_UTILS): $(TEST_DIR)/test_utils.c $(SRC_DIR)/utils.c $(SRC_DIR)/utils.h $(SRC_DIR)/qr.c $(SRC_DIR)/qr.h $(SRC_DIR)/ratelimit.c | $(BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(TEST_DIR)/test_utils.c $(SRC_DIR)/utils.c $(SRC_DIR)/qr.c $(SRC_DIR)/ratelimit.c $(LDLIBS)
+$(BUILD_DIR)/test_%: $(TEST_DIR)/test_%.c $(LIB_OBJS) | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-$(TEST_DB): $(TEST_DIR)/test_db.c $(SRC_DIR)/db.c $(SRC_DIR)/db.h $(SRC_DIR)/utils.c $(SRC_DIR)/utils.h | $(BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(TEST_DIR)/test_db.c $(SRC_DIR)/db.c $(SRC_DIR)/utils.c $(LDLIBS)
+test: $(TESTS)
+	@set -e; for test in $(TESTS); do $$test; done
 
-$(TEST_HTTP): $(TEST_DIR)/test_http.c $(SRC_DIR)/handlers.c $(SRC_DIR)/db.c $(SRC_DIR)/utils.c $(SRC_DIR)/qr.c $(SRC_DIR)/ratelimit.c $(SRC_DIR)/assets.h | $(BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(TEST_DIR)/test_http.c $(SRC_DIR)/handlers.c $(SRC_DIR)/db.c $(SRC_DIR)/utils.c $(SRC_DIR)/qr.c $(SRC_DIR)/ratelimit.c $(LDLIBS)
+lint:
+	cppcheck --enable=warning,style,performance,portability --std=c11 --error-exitcode=1 \
+		--inline-suppr --suppress=missingIncludeSystem --suppress='*:$(WEB_ASSETS)' \
+		--check-level=exhaustive -j 4 -I$(SRC_DIR) $(SRC_DIR) tools
 
-test: $(TEST_UTILS) $(TEST_DB) $(TEST_HTTP)
-	$(TEST_UTILS)
-	$(TEST_DB)
-	$(TEST_HTTP)
+check: test lint
 
-check: test
-	cppcheck --enable=warning,style,performance,portability --std=c11 --suppress=missingIncludeSystem --check-level=exhaustive $(SRC_DIR) tools
+$(BUILD_DIR)/asan/%.o: $(SRC_DIR)/%.c | $(BUILD_DIR)/asan
+	$(CC) $(CPPFLAGS) $(SANITIZE_FLAGS) $(DEPFLAGS) -c $< -o $@
 
-$(SANITIZE_TARGET): $(SRCS) | $(BIN_DIR)
-	$(CC) $(CPPFLAGS) -std=c17 -O1 -g3 -Wall -Wextra -Werror -fno-omit-frame-pointer \
-		-fsanitize=address,undefined -o $@ $(SRCS) $(LDLIBS) -fsanitize=address,undefined
+$(SANITIZE_TARGET): $(SANITIZE_OBJS) | $(BIN_DIR)
+	$(CC) $(SANITIZE_FLAGS) -o $@ $^ $(LDLIBS)
+
+$(BUILD_DIR)/asan/test_%: $(TEST_DIR)/test_%.c $(filter-out $(BUILD_DIR)/asan/main.o,$(SANITIZE_OBJS)) | $(BUILD_DIR)/asan
+	$(CC) $(CPPFLAGS) $(SANITIZE_FLAGS) -o $@ $^ $(LDLIBS)
 
 sanitize: $(SANITIZE_TARGET)
+
+test-sanitize: $(SANITIZE_TESTS)
+	@set -e; for test in $(SANITIZE_TESTS); do $$test; done
 
 run: $(TARGET)
 	./$(TARGET)
 
 clean:
-	rm -f $(SRC_DIR)/*.o $(SRC_DIR)/*.d $(TARGET) $(CLI_TARGET) $(SANITIZE_TARGET) $(TEST_UTILS) $(TEST_DB) $(TEST_HTTP)
-	rmdir $(BUILD_DIR) 2>/dev/null || true
+	rm -f $(SRC_DIR)/*.o $(SRC_DIR)/*.d $(WEB_ASSETS) $(TARGET) $(CLI_TARGET) $(SANITIZE_TARGET)
+	rm -rf $(BUILD_DIR)
 
--include $(DEPS)
+-include $(OBJS:.o=.d) $(SANITIZE_OBJS:.o=.d)

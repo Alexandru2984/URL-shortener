@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install --yes build-essential cppcheck libmicrohttpd-dev libcjson-dev libsqlite3-dev libssl-dev
+        run: sudo apt-get update && sudo apt-get install --yes build-essential cppcheck libmicrohttpd-dev libcjson-dev libsqlite3-dev libssl-dev zlib1g-dev
       - name: Build release binary
         run: make
       - name: Run unit, database, HTTP E2E tests and static analysis

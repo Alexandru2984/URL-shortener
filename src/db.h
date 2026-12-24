@@ -28,6 +28,7 @@ struct link_options {
     const char *time_url;
     int stats_private;
     const char *manage_hash;
+    const char *created_by;
 };
 
 // Partial update. Integer fields use -1 for "keep"; ttl_hours also accepts 0 for "never".
@@ -52,6 +53,7 @@ struct link_update {
     const char *geo_country;
     int interstitial;
     int stats_private;
+    int locked;
 };
 
 int init_db(const char *db_path, const char *analytics_hmac_key);
@@ -86,7 +88,14 @@ int record_visit_geo(const char *slug, const char *ip,
 int get_stats(const char *slug, int *total_visits, int *unique_visits);
 int is_interstitial_link(const char *slug);
 int is_forward_query_link(const char *slug);
-char *get_detailed_stats_json(const char *slug);
+
+// Returns a combination of the flags below, or -1 for an unknown link or an error.
+#define LINK_STATS_PRIVATE 1
+#define LINK_LOCKED 2   // disabled by the operator; its owner cannot switch it back on
+#define LINK_PUBLIC 4   // created anonymously
+int link_flags(const char *slug);
+// days limits every section to a recent range; 0 keeps the defaults.
+char *get_detailed_stats_json(const char *slug, int days);
 char *export_slug_analytics_csv(const char *slug);
 char *get_link_inspect_json(const char *slug);
 char *get_bio_collection_json(const char *profile);

@@ -1,4 +1,6 @@
 #include "db.h"
+#include "db_internal.h"
+#include "extras.h"
 #include "utils.h"
 #include <cjson/cJSON.h>
 #include <ctype.h>
@@ -19,23 +21,17 @@ static const char *analytics_hmac_key = NULL;
 #define ANALYTICS_HASH_PREFIX "hmac-sha256:v1:"
 #define ANALYTICS_HASH_LEN 80U
 
-// One SQLite connection is shared by the HTTP workers and the cleanup thread. SQLite
-// serializes single calls, but BEGIN/COMMIT blocks and sqlite3_changes() span several
-// of them, so every multi-call operation holds the (recursive) connection mutex.
-static sqlite3_mutex *db_guard_acquire(void) {
+sqlite3_mutex *db_guard_acquire(void) {
     sqlite3_mutex *mutex = db ? sqlite3_db_mutex(db) : NULL;
     sqlite3_mutex_enter(mutex);
     return mutex;
 }
 
-static void db_guard_release(sqlite3_mutex *const *mutex) {
+void db_guard_release(sqlite3_mutex *const *mutex) {
     sqlite3_mutex_leave(*mutex);
 }
 
-#define DB_GUARD() \
-    __attribute__((cleanup(db_guard_release), unused)) sqlite3_mutex *const db_guard = db_guard_acquire()
-
-static int hash_visitor_ip(const char *ip, char *hash_out, size_t hash_out_len) {
+int hash_visitor_ip(const char *ip, char *hash_out, size_t hash_out_len) {
     if (!analytics_hmac_key || !analytics_hmac_key[0] || !ip || !ip[0] ||
         hash_out_len < ANALYTICS_HASH_LEN || strlen(analytics_hmac_key) > (size_t)INT_MAX) {
         return -1;
@@ -62,12 +58,12 @@ static int hash_visitor_ip(const char *ip, char *hash_out, size_t hash_out_len) 
 }
 
 // Empty strings and NULL both mean "no value" in the schema.
-static void bind_optional_text(sqlite3_stmt *stmt, int index, const char *value) {
+void bind_optional_text(sqlite3_stmt *stmt, int index, const char *value) {
     if (value && value[0]) sqlite3_bind_text(stmt, index, value, -1, SQLITE_TRANSIENT);
     else sqlite3_bind_null(stmt, index);
 }
 
-static int exec_sql(const char *label, const char *sql) {
+int db_exec(const char *label, const char *sql) {
     char *error_message = NULL;
     int rc = sqlite3_exec(db, sql, NULL, NULL, &error_message);
     if (rc != SQLITE_OK) {
@@ -104,7 +100,7 @@ static int ensure_table_column(const char *table, const char *column, const char
     char sql[192];
     int sql_len = snprintf(sql, sizeof(sql), "ALTER TABLE %s ADD COLUMN %s %s;", table, column, definition);
     if (sql_len < 0 || (size_t)sql_len >= sizeof(sql)) return -1;
-    return exec_sql("schema migration", sql);
+    return db_exec("schema migration", sql);
 }
 
 static int looks_like_legacy_salted_hash(const char *value) {
@@ -128,13 +124,13 @@ static int migrate_plaintext_passwords(void) {
     sqlite3_stmt *update_statement = NULL;
     int migrated = 0;
 
-    if (exec_sql("begin password migration", "BEGIN IMMEDIATE;") != 0) return -1;
+    if (db_exec("begin password migration", "BEGIN IMMEDIATE;") != 0) return -1;
     if (sqlite3_prepare_v2(db, select_sql, -1, &select_statement, NULL) != SQLITE_OK ||
         sqlite3_prepare_v2(db, update_sql, -1, &update_statement, NULL) != SQLITE_OK) {
         log_error("Could not prepare password migration: %s", sqlite3_errmsg(db));
         sqlite3_finalize(select_statement);
         sqlite3_finalize(update_statement);
-        exec_sql("rollback password migration", "ROLLBACK;");
+        db_exec("rollback password migration", "ROLLBACK;");
         return -1;
     }
 
@@ -155,7 +151,7 @@ static int migrate_plaintext_passwords(void) {
             log_error("Could not hash a legacy password during migration");
             sqlite3_finalize(select_statement);
             sqlite3_finalize(update_statement);
-            exec_sql("rollback password migration", "ROLLBACK;");
+            db_exec("rollback password migration", "ROLLBACK;");
             return -1;
         }
 
@@ -168,15 +164,15 @@ static int migrate_plaintext_passwords(void) {
             log_error("Could not update a migrated password: %s", sqlite3_errmsg(db));
             sqlite3_finalize(select_statement);
             sqlite3_finalize(update_statement);
-            exec_sql("rollback password migration", "ROLLBACK;");
+            db_exec("rollback password migration", "ROLLBACK;");
             return -1;
         }
         migrated++;
     }
     sqlite3_finalize(select_statement);
     sqlite3_finalize(update_statement);
-    if (rc != SQLITE_DONE || exec_sql("commit password migration", "COMMIT;") != 0) {
-        exec_sql("rollback password migration", "ROLLBACK;");
+    if (rc != SQLITE_DONE || db_exec("commit password migration", "COMMIT;") != 0) {
+        db_exec("rollback password migration", "ROLLBACK;");
         return -1;
     }
 
@@ -192,13 +188,13 @@ static int anonymize_existing_visits(void) {
     sqlite3_stmt *update_statement = NULL;
     int migrated = 0;
 
-    if (exec_sql("begin analytics migration", "BEGIN IMMEDIATE;") != 0) return -1;
+    if (db_exec("begin analytics migration", "BEGIN IMMEDIATE;") != 0) return -1;
     if (sqlite3_prepare_v2(db, select_sql, -1, &select_statement, NULL) != SQLITE_OK ||
         sqlite3_prepare_v2(db, update_sql, -1, &update_statement, NULL) != SQLITE_OK) {
         log_error("Could not prepare analytics migration: %s", sqlite3_errmsg(db));
         sqlite3_finalize(select_statement);
         sqlite3_finalize(update_statement);
-        exec_sql("rollback analytics migration", "ROLLBACK;");
+        db_exec("rollback analytics migration", "ROLLBACK;");
         return -1;
     }
 
@@ -221,7 +217,7 @@ static int anonymize_existing_visits(void) {
             log_error("Could not anonymize an analytics row: %s", sqlite3_errmsg(db));
             sqlite3_finalize(select_statement);
             sqlite3_finalize(update_statement);
-            exec_sql("rollback analytics migration", "ROLLBACK;");
+            db_exec("rollback analytics migration", "ROLLBACK;");
             return -1;
         }
         migrated++;
@@ -229,12 +225,12 @@ static int anonymize_existing_visits(void) {
     sqlite3_finalize(select_statement);
     sqlite3_finalize(update_statement);
     if (rc != SQLITE_DONE ||
-        exec_sql("clear stored user agents", "UPDATE visits SET user_agent = NULL WHERE user_agent IS NOT NULL;") != 0 ||
-        exec_sql("sync clicks_count",
+        db_exec("clear stored user agents", "UPDATE visits SET user_agent = NULL WHERE user_agent IS NOT NULL;") != 0 ||
+        db_exec("sync clicks_count",
                  "UPDATE links SET clicks_count = (SELECT COUNT(*) FROM visits v WHERE v.slug = links.slug) "
                  "WHERE clicks_count IS NULL OR clicks_count < (SELECT COUNT(*) FROM visits v WHERE v.slug = links.slug);") != 0 ||
-        exec_sql("commit analytics migration", "COMMIT;") != 0) {
-        exec_sql("rollback analytics migration", "ROLLBACK;");
+        db_exec("commit analytics migration", "COMMIT;") != 0) {
+        db_exec("rollback analytics migration", "ROLLBACK;");
         return -1;
     }
 
@@ -261,12 +257,12 @@ int init_db(const char *db_path, const char *analytics_key) {
     sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, 1, NULL);
     analytics_hmac_key = analytics_key;
 
-    if (exec_sql("enable WAL", "PRAGMA journal_mode=WAL;") != 0 ||
-        exec_sql("set journal size limit", "PRAGMA journal_size_limit=67108864;") != 0 ||
-        exec_sql("set synchronous mode", "PRAGMA synchronous=NORMAL;") != 0 ||
-        exec_sql("enable foreign keys", "PRAGMA foreign_keys=ON;") != 0 ||
-        exec_sql("disable trusted schema", "PRAGMA trusted_schema=OFF;") != 0 ||
-        exec_sql("set temp storage", "PRAGMA temp_store=MEMORY;") != 0) {
+    if (db_exec("enable WAL", "PRAGMA journal_mode=WAL;") != 0 ||
+        db_exec("set journal size limit", "PRAGMA journal_size_limit=67108864;") != 0 ||
+        db_exec("set synchronous mode", "PRAGMA synchronous=NORMAL;") != 0 ||
+        db_exec("enable foreign keys", "PRAGMA foreign_keys=ON;") != 0 ||
+        db_exec("disable trusted schema", "PRAGMA trusted_schema=OFF;") != 0 ||
+        db_exec("set temp storage", "PRAGMA temp_store=MEMORY;") != 0) {
         close_db();
         return -1;
     }
@@ -323,7 +319,7 @@ int init_db(const char *db_path, const char *analytics_key) {
         "reason TEXT DEFAULT '',"
         "created_at DATETIME DEFAULT CURRENT_TIMESTAMP);";
 
-    if (exec_sql("create links table", links_sql) != 0 ||
+    if (db_exec("create links table", links_sql) != 0 ||
         ensure_table_column("links", "expires_at", "DATETIME") != 0 ||
         ensure_table_column("links", "password", "TEXT") != 0 ||
         ensure_table_column("links", "max_clicks", "INTEGER DEFAULT 0") != 0 ||
@@ -346,21 +342,24 @@ int init_db(const char *db_path, const char *analytics_key) {
         ensure_table_column("links", "clicks_count", "INTEGER DEFAULT 0") != 0 ||
         ensure_table_column("links", "stats_private", "INTEGER DEFAULT 0") != 0 ||
         ensure_table_column("links", "manage_hash", "TEXT") != 0 ||
-        exec_sql("create visits table", visits_sql) != 0 ||
+        ensure_table_column("links", "created_by", "TEXT") != 0 ||
+        ensure_table_column("links", "locked", "INTEGER DEFAULT 0") != 0 ||
+        extras_init() != 0 ||
+        db_exec("create visits table", visits_sql) != 0 ||
         ensure_table_column("visits", "device_type", "TEXT DEFAULT 'unknown'") != 0 ||
         ensure_table_column("visits", "referrer_domain", "TEXT DEFAULT 'direct'") != 0 ||
         ensure_table_column("visits", "country_code", "TEXT DEFAULT 'XX'") != 0 ||
         // Older releases kept raw client addresses here; limits now live in memory only.
-        exec_sql("drop persisted rate limits", "DROP TABLE IF EXISTS rate_limit;") != 0 ||
-        exec_sql("create api tokens table", tokens_sql) != 0 ||
-        exec_sql("create audit logs table", audit_sql) != 0 ||
-        exec_sql("create domain blacklist table", blacklist_sql) != 0 ||
-        exec_sql("create visits index", "CREATE INDEX IF NOT EXISTS idx_visits_slug ON visits(slug);") != 0 ||
-        exec_sql("create visits ts index", "CREATE INDEX IF NOT EXISTS idx_visits_slug_ts ON visits(slug, timestamp);") != 0 ||
-        exec_sql("create expiration index", "CREATE INDEX IF NOT EXISTS idx_links_expires_at ON links(expires_at);") != 0 ||
-        exec_sql("create idempotency index", "CREATE INDEX IF NOT EXISTS idx_links_idemp ON links(idempotency_key);") != 0 ||
-        exec_sql("create audit ts index", "CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_logs(created_at DESC);") != 0 ||
-        exec_sql("create blacklist pattern index", "CREATE INDEX IF NOT EXISTS idx_domain_blacklist_pattern ON domain_blacklist(pattern);") != 0 ||
+        db_exec("drop persisted rate limits", "DROP TABLE IF EXISTS rate_limit;") != 0 ||
+        db_exec("create api tokens table", tokens_sql) != 0 ||
+        db_exec("create audit logs table", audit_sql) != 0 ||
+        db_exec("create domain blacklist table", blacklist_sql) != 0 ||
+        db_exec("create visits index", "CREATE INDEX IF NOT EXISTS idx_visits_slug ON visits(slug);") != 0 ||
+        db_exec("create visits ts index", "CREATE INDEX IF NOT EXISTS idx_visits_slug_ts ON visits(slug, timestamp);") != 0 ||
+        db_exec("create expiration index", "CREATE INDEX IF NOT EXISTS idx_links_expires_at ON links(expires_at);") != 0 ||
+        db_exec("create idempotency index", "CREATE INDEX IF NOT EXISTS idx_links_idemp ON links(idempotency_key);") != 0 ||
+        db_exec("create audit ts index", "CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_logs(created_at DESC);") != 0 ||
+        db_exec("create blacklist pattern index", "CREATE INDEX IF NOT EXISTS idx_domain_blacklist_pattern ON domain_blacklist(pattern);") != 0 ||
         migrate_plaintext_passwords() != 0 ||
         anonymize_existing_visits() != 0) {
         close_db();
@@ -408,11 +407,11 @@ int insert_link_ex(const char *slug, const char *url, const struct link_options 
     if (ttl_hours < 0 || max_clicks < 0 || activates_in_hours < 0) return -1;
 
     static const char sql[] =
-        "INSERT INTO links (slug, url, expires_at, activates_at, password, max_clicks, title, tags, mobile_url, idempotency_key, alt_url, alt_weight, redirect_code, geo_country, geo_url, interstitial, forward_query, time_start_hour, time_end_hour, time_url, stats_private, manage_hash, is_active, clicks_count) "
+        "INSERT INTO links (slug, url, expires_at, activates_at, password, max_clicks, title, tags, mobile_url, idempotency_key, alt_url, alt_weight, redirect_code, geo_country, geo_url, interstitial, forward_query, time_start_hour, time_end_hour, time_url, stats_private, manage_hash, created_by, is_active, clicks_count) "
         "VALUES (?, ?, "
         "CASE WHEN ? > 0 THEN datetime('now', '+' || ? || ' hours') ELSE NULL END, "
         "CASE WHEN ? > 0 THEN datetime('now', '+' || ? || ' hours') ELSE NULL END, "
-        "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0);";
+        "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0);";
 
     // Key derivation is deliberately slow; finish it before taking the database guard.
     char password_hash[128];
@@ -464,6 +463,7 @@ int insert_link_ex(const char *slug, const char *url, const struct link_options 
     bind_optional_text(statement, 22, time_url);
     sqlite3_bind_int(statement, 23, opts && opts->stats_private ? 1 : 0);
     bind_optional_text(statement, 24, opts ? opts->manage_hash : NULL);
+    bind_optional_text(statement, 25, opts ? opts->created_by : NULL);
 
     int rc = sqlite3_step(statement);
     OPENSSL_cleanse(password_hash, sizeof(password_hash));
@@ -530,7 +530,8 @@ int update_link_ex(const char *slug, const struct link_update *update) {
         "geo_url = CASE WHEN ?16 THEN ?17 ELSE geo_url END, "
         "geo_country = CASE WHEN ?16 THEN ?18 ELSE geo_country END, "
         "interstitial = CASE WHEN ?19 < 0 THEN interstitial ELSE ?19 END, "
-        "stats_private = CASE WHEN ?20 < 0 THEN stats_private ELSE ?20 END "
+        "stats_private = CASE WHEN ?20 < 0 THEN stats_private ELSE ?20 END, "
+        "locked = CASE WHEN ?22 < 0 THEN locked ELSE ?22 END "
         "WHERE slug = ?21;";
 
     DB_GUARD();
@@ -560,6 +561,7 @@ int update_link_ex(const char *slug, const struct link_update *update) {
     sqlite3_bind_int(statement, 19, update->interstitial);
     sqlite3_bind_int(statement, 20, update->stats_private);
     sqlite3_bind_text(statement, 21, slug, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(statement, 22, update->locked);
 
     int rc = sqlite3_step(statement);
     int changes = sqlite3_changes(db);
@@ -576,7 +578,7 @@ int update_link(const char *slug, const char *new_url, const char *title,
         .url = new_url, .set_title = 1, .title = title, .set_tags = 1, .tags = tags,
         .ttl_hours = ttl_hours, .max_clicks = max_clicks, .is_active = is_active ? 1 : 0,
         .set_password = new_password != NULL, .password = new_password,
-        .interstitial = -1, .stats_private = -1
+        .interstitial = -1, .stats_private = -1, .locked = is_active ? 0 : 1
     };
     return update_link_ex(slug, &update);
 }
@@ -798,7 +800,7 @@ int record_visit_geo(const char *slug, const char *ip,
     sanitize_country_code(country_code, safe_cc, sizeof(safe_cc));
 
     DB_GUARD();
-    if (exec_sql("begin visit", "BEGIN IMMEDIATE;") != 0) return -1;
+    if (db_exec("begin visit", "BEGIN IMMEDIATE;") != 0) return -1;
 
     // The limit is enforced by the UPDATE itself, so two visitors can never both
     // consume the last click of a limited link.
@@ -830,8 +832,8 @@ int record_visit_geo(const char *slug, const char *ip,
     }
     sqlite3_finalize(claim_stmt);
     sqlite3_finalize(visit_stmt);
-    if (result == 0 && exec_sql("commit visit", "COMMIT;") == 0) return 0;
-    exec_sql("rollback visit", "ROLLBACK;");
+    if (result == 0 && db_exec("commit visit", "COMMIT;") == 0) return 0;
+    db_exec("rollback visit", "ROLLBACK;");
     return result == 0 ? -1 : result;
 }
 
@@ -883,7 +885,9 @@ int get_stats(const char *slug, int *total_visits, int *unique_visits) {
     return result;
 }
 
-char *get_detailed_stats_json(const char *slug) {
+#define STATS_RANGE "AND (?2 = 0 OR timestamp >= datetime('now', '-' || ?2 || ' days')) "
+
+char *get_detailed_stats_json(const char *slug, int days) {
     DB_GUARD();
     if (!slug || !slug[0]) return NULL;
 
@@ -938,7 +942,7 @@ char *get_detailed_stats_json(const char *slug) {
     else cJSON_AddNullToObject(root, "activates_at");
     if (title && !has_password) cJSON_AddStringToObject(root, "title", title);
     else cJSON_AddNullToObject(root, "title");
-        cJSON_AddBoolToObject(root, "has_password", has_password);
+    cJSON_AddBoolToObject(root, "has_password", has_password);
     cJSON_AddBoolToObject(root, "is_active", is_active);
     cJSON_AddNumberToObject(root, "max_clicks", max_clicks);
 
@@ -963,14 +967,16 @@ char *get_detailed_stats_json(const char *slug) {
         cJSON_AddNullToObject(root, "remaining_clicks");
     }
 
-    // Daily visits over last 14 days
+    // Daily visits. Without an explicit range this covers 14 days and the breakdowns
+    // below cover everything still retained; with one, all sections use that range.
     cJSON *daily = cJSON_CreateArray();
     static const char daily_sql[] =
         "SELECT substr(timestamp, 1, 10) AS day, COUNT(*), COUNT(DISTINCT ip) "
-        "FROM visits WHERE slug = ? AND timestamp >= datetime('now', '-14 days') "
+        "FROM visits WHERE slug = ? AND timestamp >= datetime('now', '-' || ? || ' days') "
         "GROUP BY day ORDER BY day ASC;";
     if (daily && sqlite3_prepare_v2(db, daily_sql, -1, &stmt, NULL) == SQLITE_OK) {
         sqlite3_bind_text(stmt, 1, slug, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 2, days > 0 ? days : 14);
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             const char *day = (const char *)sqlite3_column_text(stmt, 0);
             int d_visits = sqlite3_column_int(stmt, 1);
@@ -992,9 +998,10 @@ char *get_detailed_stats_json(const char *slug) {
     // Device breakdown
     cJSON *devices = cJSON_CreateObject();
     static const char dev_sql[] =
-        "SELECT COALESCE(device_type, 'unknown'), COUNT(*) FROM visits WHERE slug = ? GROUP BY device_type;";
+        "SELECT COALESCE(device_type, 'unknown'), COUNT(*) FROM visits WHERE slug = ?1 " STATS_RANGE "GROUP BY device_type;";
     if (devices && sqlite3_prepare_v2(db, dev_sql, -1, &stmt, NULL) == SQLITE_OK) {
         sqlite3_bind_text(stmt, 1, slug, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 2, days);
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             const char *dtype = (const char *)sqlite3_column_text(stmt, 0);
             int count = sqlite3_column_int(stmt, 1);
@@ -1008,9 +1015,10 @@ char *get_detailed_stats_json(const char *slug) {
     cJSON *referrers = cJSON_CreateArray();
     static const char ref_sql[] =
         "SELECT COALESCE(referrer_domain, 'direct') AS ref, COUNT(*) AS cnt "
-        "FROM visits WHERE slug = ? GROUP BY ref ORDER BY cnt DESC LIMIT 8;";
+        "FROM visits WHERE slug = ?1 " STATS_RANGE "GROUP BY ref ORDER BY cnt DESC LIMIT 8;";
     if (referrers && sqlite3_prepare_v2(db, ref_sql, -1, &stmt, NULL) == SQLITE_OK) {
         sqlite3_bind_text(stmt, 1, slug, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 2, days);
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             const char *ref = (const char *)sqlite3_column_text(stmt, 0);
             int cnt = sqlite3_column_int(stmt, 1);
@@ -1027,31 +1035,39 @@ char *get_detailed_stats_json(const char *slug) {
     }
     cJSON_AddItemToObject(root, "referrers", referrers ? referrers : cJSON_CreateArray());
 
-    // 24-hour UTC traffic heatmap (00..23)
-    int hour_counts[24];
-    memset(hour_counts, 0, sizeof(hour_counts));
+    // UTC traffic by hour (00..23) and by weekday and hour (Sunday 00 first)
+    int hour_counts[24] = {0};
+    int week_counts[168] = {0};
     static const char hour_sql[] =
-        "SELECT CAST(substr(timestamp, 12, 2) AS INTEGER) AS hr, COUNT(*) "
-        "FROM visits WHERE slug = ? GROUP BY hr;";
+        "SELECT CAST(strftime('%w', timestamp) AS INTEGER) * 24 + CAST(substr(timestamp, 12, 2) AS INTEGER) AS hr, COUNT(*) "
+        "FROM visits WHERE slug = ?1 " STATS_RANGE "GROUP BY hr;";
     if (sqlite3_prepare_v2(db, hour_sql, -1, &stmt, NULL) == SQLITE_OK) {
         sqlite3_bind_text(stmt, 1, slug, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 2, days);
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             int hr = sqlite3_column_int(stmt, 0);
             int cnt = sqlite3_column_int(stmt, 1);
-            if (hr >= 0 && hr < 24) hour_counts[hr] = cnt;
+            if (hr >= 0 && hr < 168) {
+                week_counts[hr] = cnt;
+                hour_counts[hr % 24] += cnt;
+            }
         }
         sqlite3_finalize(stmt);
     }
     cJSON *hourly = cJSON_CreateIntArray(hour_counts, 24);
     cJSON_AddItemToObject(root, "hourly", hourly ? hourly : cJSON_CreateArray());
+    cJSON *weekly = cJSON_CreateIntArray(week_counts, 168);
+    cJSON_AddItemToObject(root, "weekly", weekly ? weekly : cJSON_CreateArray());
+    cJSON_AddNumberToObject(root, "range_days", days);
 
     // Top country codes (Cloudflare CF-IPCountry / X-Country-Code)
     cJSON *countries = cJSON_CreateArray();
     static const char cc_sql[] =
         "SELECT COALESCE(country_code, 'XX') AS cc, COUNT(*) AS cnt "
-        "FROM visits WHERE slug = ? GROUP BY cc ORDER BY cnt DESC LIMIT 8;";
+        "FROM visits WHERE slug = ?1 " STATS_RANGE "GROUP BY cc ORDER BY cnt DESC LIMIT 8;";
     if (countries && sqlite3_prepare_v2(db, cc_sql, -1, &stmt, NULL) == SQLITE_OK) {
         sqlite3_bind_text(stmt, 1, slug, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 2, days);
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             const char *cc = (const char *)sqlite3_column_text(stmt, 0);
             int cnt = sqlite3_column_int(stmt, 1);
@@ -1071,6 +1087,18 @@ char *get_detailed_stats_json(const char *slug) {
     char *json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     return json;
+}
+
+int link_flags(const char *slug) {
+    DB_GUARD();
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT (COALESCE(stats_private, 0) != 0) * 1 + (COALESCE(locked, 0) != 0) * 2 "
+                               "+ (COALESCE(created_by, '') = 'public') * 4 FROM links WHERE slug = ?;",
+                           -1, &stmt, NULL) != SQLITE_OK) return -1;
+    sqlite3_bind_text(stmt, 1, slug, -1, SQLITE_TRANSIENT);
+    int flags = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : -1;
+    sqlite3_finalize(stmt);
+    return flags;
 }
 
 int is_interstitial_link(const char *slug) {
@@ -1182,7 +1210,7 @@ char *get_link_inspect_json(const char *slug) {
         "activates_at IS NOT NULL AND datetime('now') < activates_at, "
         "mobile_url, alt_url, COALESCE(alt_weight, 0), "
         "geo_country, geo_url, COALESCE(redirect_code, 302), COALESCE(interstitial, 0), "
-        "COALESCE(forward_query, 1), COALESCE(time_start_hour, -1), COALESCE(time_end_hour, -1), time_url "
+        "COALESCE(forward_query, 1), COALESCE(time_start_hour, -1), COALESCE(time_end_hour, -1), time_url, COALESCE(stats_private, 0) "
         "FROM links WHERE slug = ?;";
 
     sqlite3_stmt *stmt = NULL;
@@ -1238,7 +1266,7 @@ char *get_link_inspect_json(const char *slug) {
     else cJSON_AddNullToObject(root, "activates_at");
     if (title && !has_password) cJSON_AddStringToObject(root, "title", title);
     else cJSON_AddNullToObject(root, "title");
-        cJSON_AddBoolToObject(root, "has_password", has_password);
+    cJSON_AddBoolToObject(root, "has_password", has_password);
     cJSON_AddBoolToObject(root, "has_mobile_route", mobile_url != NULL && mobile_url[0] != '\0');
     cJSON_AddBoolToObject(root, "has_ab_split", alt_url != NULL && alt_url[0] != '\0' && alt_weight > 0);
     cJSON_AddBoolToObject(root, "has_geo_route", geo_country != NULL && geo_country[0] != '\0' && geo_url != NULL && geo_url[0] != '\0');
@@ -1253,7 +1281,10 @@ char *get_link_inspect_json(const char *slug) {
     cJSON_AddNumberToObject(root, "alt_weight", alt_weight);
     cJSON_AddNumberToObject(root, "redirect_code", redirect_code);
     cJSON_AddNumberToObject(root, "max_clicks", max_clicks);
-    cJSON_AddNumberToObject(root, "total_visits", clicks_count);
+    int stats_private = sqlite3_column_int(stmt, 24);
+    cJSON_AddBoolToObject(root, "stats_private", stats_private);
+    if (stats_private) cJSON_AddNullToObject(root, "total_visits");
+    else cJSON_AddNumberToObject(root, "total_visits", clicks_count);
 
     // Never disclose target URL on password-protected or inactive links
     if (!has_password && strcmp(status, "active") == 0 && url) {
@@ -1289,7 +1320,8 @@ char *get_bio_collection_json(const char *profile) {
     if (n < 0 || (size_t)n >= sizeof(tag_query)) return NULL;
 
     static const char sql[] =
-        "SELECT slug, url, COALESCE(title, slug), COALESCE(clicks_count, 0), created_at "
+        "SELECT slug, url, COALESCE(title, slug), "
+        "CASE WHEN COALESCE(stats_private, 0) = 1 THEN NULL ELSE COALESCE(clicks_count, 0) END, created_at "
         "FROM links "
         "WHERE COALESCE(is_active, 1) = 1 "
         "AND (password IS NULL OR password = '') "
@@ -1325,7 +1357,7 @@ char *get_bio_collection_json(const char *profile) {
             cJSON_AddStringToObject(obj, "slug", slug);
             cJSON_AddStringToObject(obj, "url", url);
             cJSON_AddStringToObject(obj, "title", title ? title : slug);
-            cJSON_AddNumberToObject(obj, "clicks", clicks);
+            if (sqlite3_column_type(stmt, 3) != SQLITE_NULL) cJSON_AddNumberToObject(obj, "clicks", clicks);
             cJSON_AddStringToObject(obj, "created_at", created ? created : "");
             cJSON_AddItemToArray(items, obj);
         } else {
@@ -1659,7 +1691,7 @@ char *get_system_diagnostics_json(long uptime_seconds) {
 
 int delete_link(const char *slug) {
     DB_GUARD();
-    if (!slug || exec_sql("begin link deletion", "BEGIN IMMEDIATE;") != 0) return -1;
+    if (!slug || db_exec("begin link deletion", "BEGIN IMMEDIATE;") != 0) return -1;
 
     sqlite3_stmt *visits_statement = NULL;
     sqlite3_stmt *link_statement = NULL;
@@ -1676,8 +1708,8 @@ int delete_link(const char *slug) {
 cleanup:
     sqlite3_finalize(visits_statement);
     sqlite3_finalize(link_statement);
-    if (result == 0 && exec_sql("commit link deletion", "COMMIT;") == 0) return 0;
-    exec_sql("rollback link deletion", "ROLLBACK;");
+    if (result == 0 && db_exec("commit link deletion", "COMMIT;") == 0) return 0;
+    db_exec("rollback link deletion", "ROLLBACK;");
     return -1;
 }
 
@@ -1690,7 +1722,7 @@ int bulk_admin_action(const char *action, const char *const *slugs, int slug_cou
     int is_enable = strcmp(action, "enable") == 0;
     if (!is_delete && !is_disable && !is_enable) return -1;
 
-    if (exec_sql("begin bulk admin action", "BEGIN IMMEDIATE;") != 0) return -1;
+    if (db_exec("begin bulk admin action", "BEGIN IMMEDIATE;") != 0) return -1;
 
     sqlite3_stmt *stmt1 = NULL;
     sqlite3_stmt *stmt2 = NULL;
@@ -1701,7 +1733,7 @@ int bulk_admin_action(const char *action, const char *const *slugs, int slug_cou
             sqlite3_prepare_v2(db, "DELETE FROM links WHERE slug = ?;", -1, &stmt2, NULL) != SQLITE_OK) {
             sqlite3_finalize(stmt1);
             sqlite3_finalize(stmt2);
-            exec_sql("rollback bulk admin action", "ROLLBACK;");
+            db_exec("rollback bulk admin action", "ROLLBACK;");
             return -1;
         }
         for (int i = 0; i < slug_count; i++) {
@@ -1718,10 +1750,10 @@ int bulk_admin_action(const char *action, const char *const *slugs, int slug_cou
         }
     } else {
         const char *upd_sql = is_enable
-            ? "UPDATE links SET is_active = 1 WHERE slug = ?;"
-            : "UPDATE links SET is_active = 0 WHERE slug = ?;";
+            ? "UPDATE links SET is_active = 1, locked = 0 WHERE slug = ?;"
+            : "UPDATE links SET is_active = 0, locked = 1 WHERE slug = ?;";
         if (sqlite3_prepare_v2(db, upd_sql, -1, &stmt1, NULL) != SQLITE_OK) {
-            exec_sql("rollback bulk admin action", "ROLLBACK;");
+            db_exec("rollback bulk admin action", "ROLLBACK;");
             return -1;
         }
         for (int i = 0; i < slug_count; i++) {
@@ -1736,8 +1768,8 @@ int bulk_admin_action(const char *action, const char *const *slugs, int slug_cou
 
     sqlite3_finalize(stmt1);
     sqlite3_finalize(stmt2);
-    if (exec_sql("commit bulk admin action", "COMMIT;") != 0) {
-        exec_sql("rollback bulk admin action", "ROLLBACK;");
+    if (db_exec("commit bulk admin action", "COMMIT;") != 0) {
+        db_exec("rollback bulk admin action", "ROLLBACK;");
         return -1;
     }
     return affected;
@@ -1745,22 +1777,22 @@ int bulk_admin_action(const char *action, const char *const *slugs, int slug_cou
 
 int cleanup_expired_links(void) {
     DB_GUARD();
-    if (exec_sql("begin expiration cleanup", "BEGIN IMMEDIATE;") != 0) return -1;
+    if (db_exec("begin expiration cleanup", "BEGIN IMMEDIATE;") != 0) return -1;
 
     static const char delete_visits_sql[] =
         "DELETE FROM visits WHERE slug IN (SELECT slug FROM links "
         "WHERE expires_at IS NOT NULL AND datetime('now') > expires_at);";
     static const char delete_links_sql[] =
         "DELETE FROM links WHERE expires_at IS NOT NULL AND datetime('now') > expires_at;";
-    if (exec_sql("delete expired visits", delete_visits_sql) != 0 ||
-        exec_sql("delete expired links", delete_links_sql) != 0) {
-        exec_sql("rollback expiration cleanup", "ROLLBACK;");
+    if (db_exec("delete expired visits", delete_visits_sql) != 0 ||
+        db_exec("delete expired links", delete_links_sql) != 0) {
+        db_exec("rollback expiration cleanup", "ROLLBACK;");
         return -1;
     }
 
     int deleted = sqlite3_changes(db);
-    if (exec_sql("commit expiration cleanup", "COMMIT;") != 0) {
-        exec_sql("rollback expiration cleanup", "ROLLBACK;");
+    if (db_exec("commit expiration cleanup", "COMMIT;") != 0) {
+        db_exec("rollback expiration cleanup", "ROLLBACK;");
         return -1;
     }
     return deleted;
@@ -1784,10 +1816,10 @@ int cleanup_old_analytics(int retention_days) {
 int cleanup_audit_logs(void) {
     DB_GUARD();
     // Age bound first, then a hard cap, so the log cannot grow without limit.
-    if (exec_sql("purge old audit rows",
+    if (db_exec("purge old audit rows",
                  "DELETE FROM audit_logs WHERE created_at < datetime('now', '-365 days');") != 0) return -1;
     int deleted = sqlite3_changes(db);
-    if (exec_sql("cap audit rows",
+    if (db_exec("cap audit rows",
                  "DELETE FROM audit_logs WHERE id <= (SELECT MAX(id) FROM audit_logs) - 50000;") != 0) return -1;
     return deleted + sqlite3_changes(db);
 }
@@ -1801,7 +1833,7 @@ char *run_db_maintenance_json(void) {
     if (audit_purged < 0) audit_purged = 0;
     sqlite3_stmt *stmt = NULL;
 
-    (void)exec_sql("pragma optimize", "PRAGMA optimize;");
+    (void)db_exec("pragma optimize", "PRAGMA optimize;");
     int wal_frames = 0;
     int wal_checkpointed = 0;
     if (sqlite3_prepare_v2(db, "PRAGMA wal_checkpoint(TRUNCATE);", -1, &stmt, NULL) == SQLITE_OK) {
@@ -2046,7 +2078,8 @@ char *query_admin_links_json(const char *search, const char *tag,
         "(l.expires_at IS NOT NULL AND datetime('now') > l.expires_at) AS is_expired, "
         "l.mobile_url, l.alt_url, COALESCE(l.alt_weight, 0), "
         "l.geo_country, l.geo_url, COALESCE(l.redirect_code, 302), "
-        "COALESCE(l.interstitial, 0), COALESCE(l.stats_private, 0) "
+        "COALESCE(l.interstitial, 0), COALESCE(l.stats_private, 0), l.created_by, "
+        "(SELECT COUNT(*) FROM reports r WHERE r.slug = l.slug AND r.status = 'open') "
         "FROM links l "
         "WHERE (? IS NULL OR l.slug LIKE '%' || ? || '%' OR l.url LIKE '%' || ? || '%' OR COALESCE(l.title, '') LIKE '%' || ? || '%') "
         "AND (? IS NULL OR ',' || COALESCE(l.tags, '') || ',' LIKE '%,' || ? || ',%') "
@@ -2115,6 +2148,9 @@ char *query_admin_links_json(const char *search, const char *tag,
             !cJSON_AddNumberToObject(item, "redirect_code", redirect_code) ||
             !cJSON_AddBoolToObject(item, "interstitial", sqlite3_column_int(statement, 19)) ||
             !cJSON_AddBoolToObject(item, "stats_private", sqlite3_column_int(statement, 20)) ||
+            !cJSON_AddNumberToObject(item, "open_reports", sqlite3_column_int(statement, 22)) ||
+            !cJSON_AddStringToObject(item, "created_by", sqlite3_column_text(statement, 21)
+                                     ? (const char *)sqlite3_column_text(statement, 21) : "") ||
             !cJSON_AddStringToObject(item, "created_at", created ? created : "") ||
             !(expires ? cJSON_AddStringToObject(item, "expires_at", expires)
                       : cJSON_AddNullToObject(item, "expires_at")) ||
@@ -2232,10 +2268,11 @@ static const struct snapshot_column k_snapshot_columns[] = {
     { "title", SNAP_TEXT }, { "tags", SNAP_TEXT }, { "mobile_url", SNAP_TEXT },
     { "alt_url", SNAP_TEXT }, { "geo_country", SNAP_TEXT }, { "geo_url", SNAP_TEXT },
     { "time_url", SNAP_TEXT }, { "manage_hash", SNAP_TEXT },
+    { "created_by", SNAP_TEXT },
     { "is_active", SNAP_INT }, { "max_clicks", SNAP_INT }, { "clicks_count", SNAP_INT },
     { "alt_weight", SNAP_INT }, { "redirect_code", SNAP_INT }, { "interstitial", SNAP_INT },
     { "forward_query", SNAP_INT }, { "time_start_hour", SNAP_INT }, { "time_end_hour", SNAP_INT },
-    { "stats_private", SNAP_INT }
+    { "stats_private", SNAP_INT }, { "locked", SNAP_INT }
 };
 #define SNAPSHOT_COLUMNS (sizeof(k_snapshot_columns) / sizeof(k_snapshot_columns[0]))
 #define SNAPSHOT_MAX_LINKS 20000
@@ -2379,7 +2416,9 @@ static int restore_snapshot_link(sqlite3_stmt *stmt, const cJSON *item, const ch
         else if (strcmp(name, "alt_url") == 0) text[i] = alt_url;
         else if (strcmp(name, "time_url") == 0) text[i] = time_url;
         else if (strcmp(name, "manage_hash") == 0) text[i] = raw && strlen(raw) == 64U && strspn(raw, "0123456789abcdef") == 64U ? raw : NULL;
+        else if (strcmp(name, "created_by") == 0) text[i] = raw && raw[0] && strlen(raw) <= 96U && is_valid_text(raw) ? raw : NULL;
         else if (strcmp(name, "stats_private") == 0) number[i] = snapshot_int(item, name, 0, 1, 0);
+        else if (strcmp(name, "locked") == 0) number[i] = snapshot_int(item, name, 0, 1, 0);
         else if (strcmp(name, "is_active") == 0) number[i] = is_active;
         else if (strcmp(name, "max_clicks") == 0) number[i] = snapshot_int(item, name, 0, 1000000, 0);
         else if (strcmp(name, "clicks_count") == 0) number[i] = snapshot_int(item, name, 0, INT_MAX, 0);
@@ -2423,10 +2462,10 @@ int import_links_backup_json(const cJSON *root, const char *base_url,
     if (build_snapshot_sql(sql, sizeof(sql), "INSERT OR IGNORE INTO links (", placeholders) != 0) return -1;
 
     DB_GUARD();
-    if (exec_sql("begin restore import", "BEGIN IMMEDIATE;") != 0) return -1;
+    if (db_exec("begin restore import", "BEGIN IMMEDIATE;") != 0) return -1;
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
-        exec_sql("rollback restore import", "ROLLBACK;");
+        db_exec("rollback restore import", "ROLLBACK;");
         return -1;
     }
 
@@ -2439,8 +2478,8 @@ int import_links_backup_json(const cJSON *root, const char *base_url,
     }
 
     sqlite3_finalize(stmt);
-    if (exec_sql("commit restore import", "COMMIT;") != 0) {
-        exec_sql("rollback restore import", "ROLLBACK;");
+    if (db_exec("commit restore import", "COMMIT;") != 0) {
+        db_exec("rollback restore import", "ROLLBACK;");
         return -1;
     }
     if (restored_out) *restored_out = restored;

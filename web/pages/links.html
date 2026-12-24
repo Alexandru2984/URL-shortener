@@ -1,0 +1,13 @@
+{{>head.html}}
+<script src="{{@js/links.js}}" defer></script>
+</head>
+{{>header.html}}
+<main id="main">
+<section class="hero compact"><h1>Links made on this device</h1><p class="lead">This list lives in your browser. Export it if you want to edit the links from another device.</p></section>
+<section class="band">
+<div class="toolbar"><label class="sr" for="search">Search</label><input id="search" type="search" placeholder="Search"><button class="button quiet" type="button" id="export">Export</button><button class="button quiet" type="button" id="import">Import</button><input id="importFile" type="file" accept="application/json,.json" hidden></div>
+<ul class="rows" id="list"></ul>
+<div class="empty" id="empty" hidden><p>No links here yet.</p><a class="button" href="/">Shorten your first link</a></div>
+</section>
+</main>
+{{>footer.html}}

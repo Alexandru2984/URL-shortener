@@ -4,6 +4,8 @@
 #include <stddef.h>
 
 int generate_random_slug(char *slug_out, size_t len);
+// Readable slug such as "quiet-otter-482". Easier to say, easier to guess.
+int generate_word_slug(char *slug_out, size_t slug_len);
 int generate_api_token(char *token_out, size_t token_out_len,
                        char *prefix_out, size_t prefix_out_len);
 int hash_api_token(const char *token, char *hash_out, size_t hash_out_len);

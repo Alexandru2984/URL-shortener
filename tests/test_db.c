@@ -307,7 +307,7 @@ int main(void) {
     CHECK(strcmp(target, "https://example.test/updated-doc") == 0);
 
     // Test detailed stats, admin query filtering, and CSV export
-    char *detailed = get_detailed_stats_json("burn-once");
+    char *detailed = get_detailed_stats_json("burn-once", 0);
     CHECK(detailed != NULL);
     if (detailed) {
         CHECK(strstr(detailed, "\"remaining_clicks\":4") != NULL);

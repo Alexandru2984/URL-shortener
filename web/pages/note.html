@@ -1,0 +1,26 @@
+{{>head.html}}
+<script src="{{@js/note.js}}" defer></script>
+</head>
+{{>header.html}}
+<main id="main">
+<section class="hero compact"><h1>Send a note that can be read once</h1><p class="lead">For passwords, door codes and anything that should not stay in a chat.</p></section>
+<section class="narrow">
+<form id="noteForm" class="card" novalidate>
+<div class="field"><label for="note">Your note</label><textarea id="note" rows="7" maxlength="5000" autocomplete="off" required></textarea><p class="help" id="noteCount">Up to 5,000 bytes.</p></div>
+<div class="grid"><div class="field"><label for="noteTtl">Delete if unread after</label><select id="noteTtl"><option value="1">1 hour</option><option value="24" selected>1 day</option><option value="72">3 days</option><option value="168">7 days</option></select></div>
+<div class="field" id="noteTokenRow" hidden><label for="noteToken">Access token</label><input id="noteToken" type="password" autocomplete="off" placeholder="csh_…"></div></div>
+<button class="button" type="submit">Create the note</button>
+<p class="form-error" id="noteError" role="alert" hidden></p>
+</form>
+<div id="noteResult" aria-live="polite"></div>
+</section>
+<section class="band">
+<h2>How it stays private</h2>
+<dl class="features">
+<div><dt>Encrypted here, not on the server</dt><dd>Your browser locks the note before sending it (AES-256). The server stores text it cannot read.</dd></div>
+<div><dt>The key is in the link</dt><dd>It comes after the # sign, a part browsers never send to a server. Share the whole link, only with the right person.</dd></div>
+<div><dt>One read, then deleted</dt><dd>If the link says the note is gone, someone has opened it. Change the password you sent.</dd></div>
+</dl>
+</section>
+</main>
+{{>footer.html}}

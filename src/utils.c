@@ -575,6 +575,32 @@ static void bytes_to_hex(const unsigned char *bytes, size_t len, char *hex_out) 
     hex_out[len * 2U] = '\0';
 }
 
+int generate_word_slug(char *slug_out, size_t slug_len) {
+    static const char *const adjectives[64] = {
+        "amber", "bold", "brave", "bright", "brisk", "calm", "clever", "cosmic", "crisp", "curly",
+        "daring", "eager", "early", "fancy", "fast", "fluffy", "fresh", "gentle", "giant", "golden",
+        "grand", "happy", "hidden", "honest", "humble", "icy", "jolly", "kind", "late", "little",
+        "lively", "lucky", "mellow", "merry", "mighty", "misty", "modern", "neat", "nimble", "noble",
+        "polite", "proud", "quick", "quiet", "rapid", "rosy", "royal", "rustic", "salty", "shiny",
+        "silent", "silver", "sleepy", "smart", "snowy", "solar", "spicy", "steady", "sunny", "swift",
+        "tidy", "vivid", "warm", "witty"
+    };
+    static const char *const nouns[64] = {
+        "acorn", "badger", "beacon", "bear", "bison", "canoe", "cedar", "cloud", "comet", "coral",
+        "crane", "dolphin", "eagle", "ember", "falcon", "fern", "finch", "fjord", "forest", "fox",
+        "garden", "gecko", "glacier", "harbor", "hawk", "heron", "island", "jaguar", "kettle", "kite",
+        "koala", "lagoon", "lantern", "lemon", "lion", "lynx", "maple", "meadow", "moon", "moose",
+        "ocean", "orchid", "otter", "owl", "panda", "pebble", "pepper", "pine", "planet", "puffin",
+        "rabbit", "raven", "river", "robin", "rocket", "salmon", "sparrow", "tiger", "tulip", "turtle",
+        "valley", "walrus", "willow", "zebra"
+    };
+    unsigned char random[4];
+    if (!slug_out || RAND_bytes(random, (int)sizeof(random)) != 1) return -1;
+    unsigned int number = 100U + (((unsigned int)random[2] << 8U) | random[3]) % 900U;
+    int len = snprintf(slug_out, slug_len, "%s-%s-%u", adjectives[random[0] % 64U], nouns[random[1] % 64U], number);
+    return len > 0 && (size_t)len < slug_len ? 0 : -1;
+}
+
 int generate_api_token(char *token_out, size_t token_out_len,
                        char *prefix_out, size_t prefix_out_len) {
     // Format: csh_<36 random base62 chars> (40 chars total)

@@ -1,0 +1,293 @@
+#include "http_test.h"
+#include "pow.h"
+#include "qr.h"
+#include "web.h"
+#include <openssl/evp.h>
+
+#define PORT 18982
+#define ADMIN_KEY "test-admin-master-key-0123456789abcdef"
+
+static char resp[262144];
+
+// Every scenario uses its own address, so rate limits do not leak between them.
+static int request(const char *method, const char *path, const char *ip, const char *header, const char *body) {
+    char headers[512];
+    snprintf(headers, sizeof(headers), "X-Real-IP: %s\r\n%s%s", ip, header ? header : "", header ? "\r\n" : "");
+    return send_raw_request(PORT, method, path, headers, NULL, body, resp, sizeof(resp));
+}
+
+static int has(const char *text) {
+    return strstr(resp, text) != NULL;
+}
+
+static void solve(const char *challenge, int bits, char solution[24]) {
+    for (unsigned long n = 0;; n++) {
+        char input[192];
+        unsigned char digest[EVP_MAX_MD_SIZE];
+        unsigned int len = 0;
+        snprintf(solution, 24U, "%lu", n);
+        int input_len = snprintf(input, sizeof(input), "%s:%s", challenge, solution);
+        EVP_Digest(input, (size_t)input_len, digest, &len, EVP_sha256(), NULL);
+        int zeros = 0;
+        while (zeros < bits && !((digest[zeros / 8] >> (7 - zeros % 8)) & 1)) zeros++;
+        if (zeros == bits) return;
+    }
+}
+
+// Appends a freshly solved challenge to a JSON object given without its closing brace.
+static void with_proof(const char *open_object, char *out, size_t out_len) {
+    char challenge[POW_CHALLENGE_LEN];
+    char solution[24];
+    int bits = 0;
+    CHECK(pow_issue(challenge, sizeof(challenge), &bits) == 0);
+    solve(challenge, bits, solution);
+    snprintf(out, out_len, "%s,\"pow\":{\"challenge\":\"%s\",\"solution\":\"%s\"}}", open_object, challenge, solution);
+}
+
+static void test_public_creation(void) {
+    char body[1024];
+    const char *ip = "198.51.100.10";
+    CHECK(request("POST", "/shorten", ip, NULL, "{\"url\":\"https://example.test/a\"}") == 401);
+
+    g_public_shorten = 1;
+    CHECK(request("POST", "/shorten", ip, NULL, "{\"url\":\"https://example.test/a\"}") == 428);
+    CHECK(has("\"challenge\"") && has("\"bits\""));
+    CHECK(request("POST", "/shorten", ip, "X-API-Key: wrong", "{\"url\":\"https://example.test/a\"}") == 401);
+
+    with_proof("{\"url\":\"https://example.test/a\",\"slug_style\":\"words\"", body, sizeof(body));
+    CHECK(request("POST", "/shorten", ip, NULL, body) == 201);
+    char slug[40];
+    char token[64];
+    json_field(resp, "slug", slug, sizeof(slug));
+    json_field(resp, "manage_token", token, sizeof(token));
+    CHECK(strlen(token) == 32U && strchr(slug, '-') != NULL);
+    CHECK((link_flags(slug) & LINK_PUBLIC) != 0);
+    // A solution works once
+    CHECK(request("POST", "/shorten", ip, NULL, body) == 428);
+
+    // Routing, tags and bulk creation stay behind a token
+    CHECK(request("POST", "/shorten", ip, NULL, "{\"url\":\"https://example.test/a\",\"mobile_url\":\"https://evil.test/\"}") == 403);
+    CHECK(request("POST", "/shorten", ip, NULL, "{\"url\":\"https://example.test/a\",\"tags\":\"bio-x\"}") == 403);
+    CHECK(request("POST", "/api/bulk/shorten", ip, NULL, "{\"links\":[{\"url\":\"https://example.test/a\"}]}") == 401);
+
+    // Anonymous links always end within a year, also after an update by the owner
+    char path[96];
+    char header[96];
+    snprintf(path, sizeof(path), "/api/manage/%s", slug);
+    snprintf(header, sizeof(header), "X-Manage-Token: %s", token);
+    CHECK(request("GET", path, ip, header, NULL) == 200 && !has("\"expires_at\":null"));
+    CHECK(request("PATCH", path, ip, header, "{\"ttl_hours\":0}") == 200 && !has("\"expires_at\":null"));
+    CHECK(request("PATCH", path, ip, header, "{\"mobile_url\":\"https://evil.test/\"}") == 403);
+
+    // Tampered and expired challenges
+    CHECK(pow_verify("9999999999.0000000000000000.00000000000000000000000000000000", "1") != 0);
+    CHECK(pow_verify("", "") != 0 && pow_verify(NULL, NULL) != 0);
+    g_public_shorten = 0;
+}
+
+static void test_management(void) {
+    const char *ip = "198.51.100.20";
+    CHECK(request("POST", "/shorten", ip, "X-API-Key: " ADMIN_KEY,
+                  "{\"url\":\"https://example.test/old\",\"custom_slug\":\"managed\",\"mobile_url\":\"https://m.example.test/\",\"title\":\"First\"}") == 201);
+    char token[64];
+    char header[96];
+    json_field(resp, "manage_token", token, sizeof(token));
+    snprintf(header, sizeof(header), "X-Manage-Token: %s", token);
+
+    CHECK(request("GET", "/api/manage/managed", ip, NULL, NULL) == 403);
+    CHECK(request("GET", "/api/manage/managed", ip, "X-Manage-Token: wrong", NULL) == 403);
+    CHECK(request("PATCH", "/api/manage/managed", ip, header, "{\"url\":\"https://example.test/new\"}") == 200);
+    CHECK(has("https://example.test/new") && has("https://m.example.test/") && has("\"title\":\"First\""));
+    CHECK(request("PATCH", "/api/manage/managed", ip, header, "{\"url\":\"http://127.0.0.1/\"}") == 400);
+    CHECK(request("GET", "/managed", ip, NULL, NULL) == 302 && has("Location: https://example.test/new"));
+
+    // The owner may pause a link, but cannot undo a decision of the operator
+    CHECK(request("PATCH", "/api/manage/managed", ip, header, "{\"is_active\":false}") == 200);
+    CHECK(request("GET", "/managed", ip, NULL, NULL) == 410);
+    CHECK(request("PATCH", "/api/manage/managed", ip, header, "{\"is_active\":true}") == 200);
+    CHECK(request("POST", "/api/admin/bulk-action", ip, "X-API-Key: " ADMIN_KEY, "{\"action\":\"disable\",\"slugs\":[\"managed\"]}") == 200);
+    CHECK(request("PATCH", "/api/manage/managed", ip, header, "{\"is_active\":true}") == 403);
+    CHECK(request("GET", "/managed", ip, NULL, NULL) == 410);
+    CHECK(request("DELETE", "/api/manage/managed", ip, header, NULL) == 200);
+    CHECK(request("GET", "/managed", ip, NULL, NULL) == 404);
+}
+
+static void test_notes(void) {
+    const char *ip = "198.51.100.30";
+    const char *note = "{\"ciphertext\":\"AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBBBB\",\"ttl_hours\":1}";
+    CHECK(request("POST", "/api/notes", ip, NULL, note) == 401);
+    CHECK(request("POST", "/api/notes", ip, "X-API-Key: " ADMIN_KEY, "{\"ciphertext\":\"plain text\"}") == 400);
+    CHECK(request("POST", "/api/notes", ip, "X-API-Key: " ADMIN_KEY, note) == 201);
+    char id[40];
+    char path[96];
+    json_field(resp, "id", id, sizeof(id));
+    CHECK(strlen(id) == 22U);
+
+    // Opening the page, as chat previews do, must not use up the note
+    snprintf(path, sizeof(path), "/n/%s", id);
+    CHECK(request("GET", path, ip, NULL, NULL) == 200 && !has("BBBB"));
+    snprintf(path, sizeof(path), "/api/notes/%s/open", id);
+    CHECK(request("GET", path, ip, NULL, NULL) == 404);
+    CHECK(request("POST", path, ip, NULL, "{}") == 200 && has("BBBBBBBB"));
+    CHECK(request("POST", path, ip, NULL, "{}") == 410);
+}
+
+static void test_reports(void) {
+    const char *admin = "X-API-Key: " ADMIN_KEY;
+    CHECK(request("POST", "/shorten", "198.51.100.40", admin, "{\"url\":\"https://example.test/bad\",\"custom_slug\":\"bad-link\"}") == 201);
+    const char *report = "{\"slug\":\"bad-link\",\"reason\":\"phishing\",\"details\":\"Fake login\"}";
+    CHECK(request("POST", "/api/report", "198.51.100.41", NULL, report) == 201);
+    CHECK(request("POST", "/api/report", "198.51.100.41", NULL, report) == 201); // repeated, stored once
+    CHECK(request("POST", "/api/report", "198.51.100.42", NULL, report) == 201);
+    CHECK(request("POST", "/api/report", "198.51.100.42", NULL, "{\"slug\":\"bad-link\",\"reason\":\"boring\"}") == 400);
+    CHECK(request("POST", "/api/report", "198.51.100.42", NULL, "{\"slug\":\"missing\",\"reason\":\"spam\"}") == 404);
+    CHECK(request("GET", "/api/admin/reports", "198.51.100.40", NULL, NULL) == 401);
+    CHECK(request("GET", "/api/admin/reports", "198.51.100.40", admin, NULL) == 200);
+    cJSON *list = cJSON_Parse(find_http_body(resp));
+    CHECK(cJSON_GetArraySize(list) == 2);
+    char path[64];
+    const cJSON *id = cJSON_GetObjectItem(cJSON_GetArrayItem(list, 0), "id");
+    snprintf(path, sizeof(path), "/api/admin/reports/%d", id ? id->valueint : 0);
+    cJSON_Delete(list);
+    CHECK(request("POST", path, "198.51.100.40", admin, "{\"action\":\"disable\"}") == 200);
+    CHECK(request("POST", path, "198.51.100.40", admin, "{\"action\":\"dismiss\"}") == 404);
+    CHECK(request("GET", "/bad-link", "198.51.100.40", NULL, NULL) == 410);
+    CHECK((link_flags("bad-link") & LINK_LOCKED) != 0);
+}
+
+static void test_private_stats(void) {
+    const char *ip = "198.51.100.50";
+    CHECK(request("POST", "/shorten", ip, "X-API-Key: " ADMIN_KEY, "{\"url\":\"https://example.test/s\",\"custom_slug\":\"quiet\",\"stats_private\":true}") == 201);
+    char token[64];
+    char header[96];
+    json_field(resp, "manage_token", token, sizeof(token));
+    snprintf(header, sizeof(header), "X-Manage-Token: %s", token);
+    CHECK(request("GET", "/quiet", ip, NULL, NULL) == 302);
+    CHECK(request("GET", "/api/stats/quiet", ip, NULL, NULL) == 403);
+    CHECK(request("GET", "/api/stats/quiet/export.csv", ip, NULL, NULL) == 403);
+    CHECK(request("GET", "/api/inspect/quiet", ip, NULL, NULL) == 200 && has("\"total_visits\":null"));
+    CHECK(request("GET", "/badge/quiet.svg", ip, NULL, NULL) == 200 && !has("visits"));
+    CHECK(request("GET", "/api/stats/quiet?days=7", ip, header, NULL) == 200);
+    CHECK(has("\"total_visits\":1") && has("\"weekly\":[") && has("\"range_days\":7"));
+    CHECK(request("GET", "/api/stats/quiet?days=0", ip, header, NULL) == 400);
+}
+
+static void test_images(void) {
+    const char *ip = "198.51.100.60";
+    CHECK(request("POST", "/shorten", ip, "X-API-Key: " ADMIN_KEY, "{\"url\":\"https://example.test/q\",\"custom_slug\":\"pic\"}") == 201);
+    CHECK(request("GET", "/qr/pic.png?size=300&ecc=H", ip, NULL, NULL) == 200 && has("Content-Type: image/png"));
+    CHECK(has("Cache-Control: public"));
+    CHECK(request("GET", "/qr/pic.svg?shape=dots&fg=%22%3E%3Cscript&download=1", ip, NULL, NULL) == 200);
+    CHECK(!has("<script") && has("attachment; filename=\"qr-pic.svg\""));
+    CHECK(request("GET", "/qr/none.svg", ip, NULL, NULL) == 404);
+    CHECK(request("GET", "/qr/pic.gif", ip, NULL, NULL) == 400);
+    CHECK(request("POST", "/api/qr", ip, NULL, "{\"text\":\"WIFI:T:WPA;S:Home;P:secret;;\",\"format\":\"svg\"}") == 200);
+    CHECK(has("Cache-Control: no-store"));
+    CHECK(request("POST", "/api/qr", ip, NULL, "{\"text\":\"\"}") == 400);
+    CHECK(request("GET", "/badge/pic.svg?label=%3Cb%3E", ip, NULL, NULL) == 200 && has("&lt;b&gt;"));
+    CHECK(request("GET", "/og.png", ip, NULL, NULL) == 200 && has("Content-Type: image/png"));
+    CHECK(request("GET", "/icon-512.png", ip, NULL, NULL) == 200);
+
+    struct qr_code qr;
+    char text[900];
+    memset(text, 'a', sizeof(text) - 1U);
+    text[858] = '\0';
+    CHECK(qr_encode(text, QR_ECC_L, &qr) == 0 && qr.size == QR_MAX_SIZE);
+    text[858] = 'a';
+    text[859] = '\0';
+    CHECK(qr_encode(text, QR_ECC_L, &qr) != 0);
+    CHECK(qr_encode("", QR_ECC_L, &qr) != 0);
+}
+
+static void test_pages(void) {
+    static const char *const pages[] = { "/", "/qr-code-generator", "/secret-note", "/docs", "/privacy", "/links", "/admin" };
+    for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
+        CHECK(request("GET", pages[i], "198.51.100.70", NULL, NULL) == 200);
+        CHECK(has("<!doctype html>") && has("<h1>") && has("rel=\"canonical\"") && has("og:image") && !has("{{"));
+    }
+    CHECK(has("content=\"noindex, nofollow\""));
+    CHECK(request("GET", "/sitemap.xml", "198.51.100.70", NULL, NULL) == 200 && has("/qr-code-generator</loc>"));
+    CHECK(request("GET", "/openapi.json", "198.51.100.70", NULL, NULL) == 200);
+    cJSON *spec = cJSON_Parse(find_http_body(resp));
+    CHECK(cJSON_GetObjectItem(spec, "paths") != NULL);
+    cJSON_Delete(spec);
+    CHECK(request("GET", "/manifest.json", "198.51.100.70", NULL, NULL) == 200);
+    cJSON *manifest = cJSON_Parse(find_http_body(resp));
+    CHECK(cJSON_GetObjectItem(manifest, "share_target") != NULL);
+    cJSON_Delete(manifest);
+    CHECK(request("GET", "/bio/nobody", "198.51.100.70", NULL, NULL) == 404);
+    CHECK(request("GET", "/no-such-link", "198.51.100.70", NULL, NULL) == 404 && has("Nothing at this address"));
+
+    // Versioned assets are cached for good, others are revalidated
+    const struct web_asset *css = web_asset_find("css/site.css");
+    CHECK(css != NULL);
+    char path[96];
+    char header[64];
+    snprintf(path, sizeof(path), "/assets/css/site.css?v=%s", css ? css->version : "");
+    snprintf(header, sizeof(header), "If-None-Match: \"%s\"", css ? css->version : "");
+    CHECK(request("GET", path, "198.51.100.70", NULL, NULL) == 200 && has("immutable"));
+    CHECK(request("GET", "/assets/css/site.css", "198.51.100.70", header, NULL) == 304);
+    CHECK(request("GET", "/assets/pages/admin.html", "198.51.100.70", NULL, NULL) == 404);
+    CHECK(request("GET", "/assets/../src/main.c", "198.51.100.70", NULL, NULL) == 404);
+
+    // Titles are escaped wherever a page shows them
+    CHECK(request("POST", "/shorten", "198.51.100.71", "X-API-Key: " ADMIN_KEY,
+                  "{\"url\":\"https://example.test/x?a=\\\"><script>alert(1)</script>\",\"custom_slug\":\"xss\",\"title\":\"<img src=x>\",\"tags\":\"bio-xss\"}") != 401);
+    CHECK(request("POST", "/shorten", "198.51.100.71", "X-API-Key: " ADMIN_KEY,
+                  "{\"url\":\"https://example.test/y\",\"custom_slug\":\"xss2\",\"title\":\"<img src=x>\",\"tags\":\"bio-xss\"}") == 201);
+    CHECK(request("GET", "/p/xss2", "198.51.100.71", NULL, NULL) == 200 && !has("<img src=x>") && has("&lt;img src=x&gt;"));
+    CHECK(request("GET", "/bio/xss", "198.51.100.71", NULL, NULL) == 200 && !has("<img src=x>"));
+}
+
+static void test_misc_api(void) {
+    const char *ip = "198.51.100.80";
+    CHECK(request("GET", "/api/slug?value=My%20New%20Name", ip, NULL, NULL) == 200 && has("\"my-new-name\"") && has("\"available\":true"));
+    CHECK(request("GET", "/api/slug?value=admin", ip, NULL, NULL) == 200 && has("\"available\":false"));
+    CHECK(request("GET", "/api/slug?value=manage", ip, NULL, NULL) == 200 && has("\"available\":false"));
+
+    // Failed credentials are throttled per client
+    int last = 0;
+    for (int i = 0; i < 12; i++) last = request("GET", "/api/admin/links", "198.51.100.81", "X-API-Key: guess", NULL);
+    CHECK(last == 429 && has("Retry-After: 60"));
+    CHECK(request("GET", "/api/admin/links", "198.51.100.82", "X-API-Key: " ADMIN_KEY, NULL) == 200);
+
+    // A snapshot larger than the normal body limit is accepted from the administrator only
+    size_t size = 200000;
+    char *big = malloc(size);
+    CHECK(big != NULL);
+    if (big) {
+        size_t pos = (size_t)snprintf(big, size, "{\"links\":[");
+        for (int i = 0; i < 1500; i++) {
+            pos += (size_t)snprintf(big + pos, size - pos, "%s{\"slug\":\"bulk-%d\",\"url\":\"https://example.test/restore/%d\",\"title\":\"Restored link\"}", i ? "," : "", i, i);
+        }
+        snprintf(big + pos, size - pos, "]}");
+        CHECK(request("POST", "/api/admin/restore", "198.51.100.83", "X-API-Key: " ADMIN_KEY, big) == 200 && has("\"restored\":1500"));
+        CHECK(request("POST", "/api/admin/restore", "198.51.100.84", NULL, big) == 413);
+        free(big);
+    }
+
+    // A password-protected link to a domain blocked later must not reveal it
+    CHECK(request("POST", "/shorten", ip, "X-API-Key: " ADMIN_KEY, "{\"url\":\"https://later-blocked.test/\",\"custom_slug\":\"locked-bad\",\"password\":\"pw\"}") == 201);
+    CHECK(request("GET", "/locked-bad", ip, NULL, NULL) == 200 && !has("later-blocked"));
+    CHECK(request("POST", "/unlock/locked-bad", ip, NULL, "{\"password\":\"no\"}") == 401);
+    CHECK(request("POST", "/api/admin/blacklist", ip, "X-API-Key: " ADMIN_KEY, "{\"pattern\":\"later-blocked.test\"}") == 201);
+    CHECK(request("POST", "/unlock/locked-bad", ip, NULL, "{\"password\":\"pw\"}") == 403 && !has("https://later-blocked"));
+}
+
+int main(void) {
+    struct test_server server;
+    if (test_server_start(&server, PORT, ADMIN_KEY)) {
+        test_public_creation();
+        test_management();
+        test_notes();
+        test_reports();
+        test_private_stats();
+        test_images();
+        test_pages();
+        test_misc_api();
+    }
+    test_server_stop(&server);
+    if (failures != 0) return 1;
+    puts("test_features: ok");
+    return 0;
+}

@@ -1,0 +1,26 @@
+{{>head.html}}
+<script src="{{@js/link.js}}" defer></script>
+</head>
+{{>header.html}}
+<main id="main" class="center">
+<article class="ticket ticket-link" data-slug="{{slug}}">
+<div class="ticket-main">
+<p class="kicker">{{lead}}</p>
+<h1>{{domain}}</h1>
+<p class="address">{{target}}</p>
+<div class="button-row"><a class="button" href="{{continue_url}}" rel="noopener noreferrer nofollow">{{continue_label}}</a><button class="button quiet" type="button" id="reportOpen">Report this link</button></div>
+<dl class="facts">{{{facts}}}</dl>
+</div>
+<div class="ticket-stub"><img src="/qr/{{slug}}.svg" alt="QR code for {{host}}/{{slug}}" width="180" height="180"><p class="short">{{host}}/<wbr>{{slug}}</p><a href="/stats/{{slug}}">Statistics</a></div>
+</article>
+<dialog id="report" aria-labelledby="reportTitle">
+<form id="reportForm" method="dialog">
+<h2 id="reportTitle">Report this link</h2>
+<div class="field"><label for="reason">What is wrong?</label><select id="reason"><option value="phishing">It pretends to be another site</option><option value="malware">It downloads something harmful</option><option value="spam">It is spam</option><option value="illegal">The content is illegal</option><option value="other">Something else</option></select></div>
+<div class="field"><label for="details">Details</label><textarea id="details" rows="3" maxlength="500" placeholder="Optional"></textarea></div>
+<p class="form-error" id="reportError" role="alert" hidden></p>
+<div class="button-row"><button class="button" type="submit">Send report</button><button class="button quiet" type="button" id="reportCancel">Cancel</button></div>
+</form>
+</dialog>
+</main>
+{{>footer.html}}

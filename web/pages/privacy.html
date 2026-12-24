@@ -1,0 +1,25 @@
+{{>head.html}}
+</head>
+{{>header.html}}
+<main id="main">
+<section class="hero compact"><h1>Privacy</h1><p class="lead">What is stored, for how long, and what is never recorded.</p></section>
+<article class="narrow prose">
+<h2>When you create a link</h2>
+<p>The site stores the destination, the options you chose and the time. A password is stored only as a slow hash (PBKDF2), so it cannot be read back. The key that lets you edit the link is stored as a hash too: if you lose it, nobody can recover it for you.</p>
+<p>The list on the My links page is kept in your browser and is not sent anywhere.</p>
+<h2>When someone opens a link</h2>
+<p>For each visit the site keeps the time, the country, the type of device (phone, tablet, computer or bot) and the site the visitor came from. It also keeps a code made from the visitor's address with a secret key, used only to tell visits from the same connection apart. The address itself is not saved.</p>
+<p>Visits are deleted after 90 days, unless the operator has set another period. Statistics are public by default; the owner of a link can make them private.</p>
+<h2>Secret notes</h2>
+<p>Notes are encrypted in your browser before they are sent. The key is only in the link you share. A note is deleted when it is opened or when its time runs out.</p>
+<h2>QR codes</h2>
+<p>The text you turn into a QR code is used to draw the image and is not stored.</p>
+<h2>Limits and abuse</h2>
+<p>To slow down abuse, the server counts recent requests in memory. These counters disappear within a day and are never written to disk. Security events, such as a failed login, are kept in a log for up to one year, with the same kind of code instead of the address.</p>
+<h2>The servers in front</h2>
+<p>Requests pass through Cloudflare and a web server before they reach this application. Both see the address of the visitor, as any website does, and the web server keeps short access logs for security.</p>
+<h2>Cookies</h2>
+<p>This application sets no cookies. Cloudflare may set one to tell people from bots.</p>
+</article>
+</main>
+{{>footer.html}}

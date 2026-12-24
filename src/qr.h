@@ -2,19 +2,38 @@
 #define QR_H
 
 #include <stddef.h>
+#include <stdint.h>
 
-// Generates a standards-compliant ISO/IEC 18004 QR Code as a self-contained SVG string.
-// Caller must free() the returned string. Returns NULL on error or if text is too long.
+#define QR_MAX_VERSION 20
+#define QR_MAX_SIZE (17 + 4 * QR_MAX_VERSION)
+
+enum qr_ecc { QR_ECC_L, QR_ECC_M, QR_ECC_Q, QR_ECC_H };
+enum qr_shape { QR_SHAPE_SQUARE, QR_SHAPE_DOTS, QR_SHAPE_ROUNDED };
+
+struct qr_code {
+    int size;
+    uint8_t modules[QR_MAX_SIZE][QR_MAX_SIZE];
+};
+
+struct qr_style {
+    int border;       // quiet zone in modules, 0..12
+    const char *fg;   // #RRGGBB; invalid values fall back to black on white
+    const char *bg;
+    enum qr_shape shape;
+};
+
+// Encodes text as an ISO/IEC 18004 symbol (byte mode, versions 1-20).
+// Returns 0, or -1 when the text is empty or does not fit.
+int qr_encode(const char *text, enum qr_ecc ecc, struct qr_code *out);
+
+// Both return an allocated image, or NULL on failure.
+char *qr_render_svg(const struct qr_code *qr, const struct qr_style *style);
+unsigned char *qr_render_png(const struct qr_code *qr, const struct qr_style *style,
+                             int target_pixels, size_t *len_out);
+
+// Shorthand used for short links: error correction M, square modules.
 char *qr_generate_svg(const char *text, int border_modules);
-
-// Generates a themed SVG QR Code using validated #RRGGBB foreground/background colors.
 char *qr_generate_svg_themed(const char *text, int border_modules,
                              const char *fg_hex, const char *bg_hex);
-
-// Generates a 1200x630 Widescreen OpenGraph Social Banner SVG with embedded QR code and metadata.
-// Caller must free() the returned string.
-char *qr_generate_og_card_svg(const char *short_url, const char *slug_label,
-                              const char *title_label, const char *domain_label,
-                              const char *status_label, int total_visits);
 
 #endif

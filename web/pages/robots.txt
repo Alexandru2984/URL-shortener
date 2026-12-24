@@ -1,0 +1,11 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /admin
+Disallow: /stats/
+Disallow: /inspect/
+Disallow: /manage/
+Disallow: /n/
+Disallow: /qr/
+
+Sitemap: {{base}}/sitemap.xml

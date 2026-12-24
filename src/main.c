@@ -1,5 +1,7 @@
 #include "handlers.h"
 #include "db.h"
+#include "extras.h"
+#include "http.h"
 #include "utils.h"
 #include <microhttpd.h>
 #include <arpa/inet.h>
@@ -27,10 +29,6 @@
 #define WORKER_THREADS 4U
 #define MAX_BASE_URL_LEN 400U
 #define MAX_API_KEY_LEN 1024U
-
-// Defined in handlers.c
-extern const char *g_api_key;
-extern const char *g_base_url;
 
 static volatile sig_atomic_t running = 1;
 static int g_analytics_retention_days = 90;
@@ -160,6 +158,7 @@ static void *cleanup_thread_func(void *arg) {
         }
         int purged = cleanup_old_analytics(g_analytics_retention_days);
         (void)cleanup_audit_logs();
+        (void)cleanup_notes();
         if (purged > 0) {
             log_message("Cleanup: purged %d analytics row(s) older than %d days",
                         purged, g_analytics_retention_days);
@@ -220,6 +219,16 @@ int main(void) {
         g_base_url = base_url_env;
     }
 
+    const char *public_env = getenv("PUBLIC_SHORTEN");
+    if (public_env && public_env[0]) {
+        if (strcmp(public_env, "0") != 0 && strcmp(public_env, "1") != 0) {
+            fprintf(stderr, "Invalid PUBLIC_SHORTEN value: use 0 or 1\n");
+            scrub_secrets();
+            return 1;
+        }
+        g_public_shorten = public_env[0] == '1';
+    }
+
     const char *retention_env = getenv("ANALYTICS_RETENTION_DAYS");
     if (retention_env && retention_env[0]) {
         char *end = NULL;
@@ -246,6 +255,7 @@ int main(void) {
     }
     int purged = cleanup_old_analytics(g_analytics_retention_days);
     (void)cleanup_audit_logs();
+    (void)cleanup_notes();
     if (purged > 0) {
         log_message("Startup cleanup: purged %d old analytics row(s)", purged);
     }

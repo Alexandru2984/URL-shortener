@@ -1,0 +1,52 @@
+{{>head.html}}
+<script src="{{@js/qr.js}}" defer></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"QR code generator","url":"{{canonical}}","description":"{{description}}","applicationCategory":"UtilitiesApplication","operatingSystem":"Any","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
+</head>
+{{>header.html}}
+<main id="main">
+<section class="hero compact"><h1>QR code generator</h1><p class="lead">For a link, a Wi-Fi network, a contact or plain text. The codes never expire.</p></section>
+<section class="studio">
+<form id="qrForm" class="card" novalidate>
+<div class="switch" role="group" aria-label="Type of QR code"><button type="button" aria-pressed="true" data-kind="link">Link</button><button type="button" aria-pressed="false" data-kind="wifi">Wi-Fi</button><button type="button" aria-pressed="false" data-kind="contact">Contact</button><button type="button" aria-pressed="false" data-kind="text">Text</button></div>
+<div data-pane="link"><div class="field"><label for="qrLink">Link</label><input id="qrLink" type="url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://example.com"></div></div>
+<div data-pane="wifi" hidden>
+<div class="field"><label for="ssid">Network name</label><input id="ssid" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" maxlength="32"></div>
+<div class="field"><label for="wifiPassword">Password</label><input id="wifiPassword" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" maxlength="63" placeholder="Leave empty for an open network"></div>
+<label class="check"><input type="checkbox" id="wifiHidden"><span>Hidden network</span></label>
+</div>
+<div data-pane="contact" hidden><div class="grid">
+<div class="field wide"><label for="cName">Name</label><input id="cName" type="text" autocomplete="off" maxlength="80"></div>
+<div class="field"><label for="cPhone">Phone</label><input id="cPhone" type="tel" autocomplete="off" maxlength="40"></div>
+<div class="field"><label for="cMail">Email</label><input id="cMail" type="email" autocomplete="off" maxlength="100"></div>
+<div class="field"><label for="cOrg">Company</label><input id="cOrg" type="text" autocomplete="off" maxlength="80"></div>
+<div class="field"><label for="cUrl">Website</label><input id="cUrl" type="url" autocomplete="off" maxlength="150"></div>
+</div></div>
+<div data-pane="text" hidden><div class="field"><label for="qrText">Text</label><textarea id="qrText" rows="4" maxlength="600"></textarea></div></div>
+
+<h2 class="small">Look</h2>
+<div class="grid">
+<div class="field"><label for="shape">Shape</label><select id="shape"><option value="square">Square</option><option value="rounded">Rounded</option><option value="dots">Dots</option></select></div>
+<div class="field"><label for="ecc">Damage tolerance</label><select id="ecc"><option value="L">Low, 7%</option><option value="M" selected>Medium, 15%</option><option value="Q">High, 25%</option><option value="H">Highest, 30%</option></select></div>
+<div class="field"><label for="fg">Code color</label><input id="fg" type="color" value="#0f3d2e"></div>
+<div class="field"><label for="bg">Background</label><input id="bg" type="color" value="#ffffff"></div>
+</div>
+<p class="form-error" id="qrWarning" role="status" hidden></p>
+</form>
+<div class="qr-side">
+<div class="qr-box" id="qrBox"><img id="qrImage" alt="Preview of your QR code" width="320" height="320"></div>
+<p class="form-error" id="qrError" role="alert" hidden></p>
+<div class="button-row"><button class="button" type="button" id="qrPng">Download PNG</button><button class="button quiet" type="button" id="qrSvg">Download SVG</button></div>
+<p class="help">PNG is best for chats and documents, SVG for print. Round shapes are kept in SVG only.</p>
+</div>
+</section>
+<section class="band">
+<h2>Before you print it</h2>
+<dl class="features">
+<div><dt>Shorten long links first</dt><dd>A short address makes a simpler code that scans from further away. It can also be changed after printing. <a href="/">Shorten a link</a></dd></div>
+<div><dt>Keep the code darker than the background</dt><dd>Many phone cameras cannot read light codes on dark paper.</dd></div>
+<div><dt>Leave the empty margin</dt><dd>Cameras use the border to find the code. Do not place text or images over it.</dd></div>
+<div><dt>Your text is not stored</dt><dd>Wi-Fi passwords and contacts are drawn into the image and then forgotten.</dd></div>
+</dl>
+</section>
+</main>
+{{>footer.html}}

@@ -1,4 +1,5 @@
 #include "utils.h"
+#include "png.h"
 #include "qr.h"
 #include "ratelimit.h"
 #include <stdio.h>
@@ -211,17 +212,27 @@ int main(void) {
     CHECK(is_hour_in_time_window(10, 10, 10) == 0);
     CHECK(is_hour_in_time_window(-1, 9, 17) == 0);
 
-    // 1200x630 Widescreen OpenGraph Social Banner SVG generator
-    char *og_svg = qr_generate_og_card_svg("https://c.micutu.com/demo", "demo",
-                                           "Release <v2>", "example.test", "VERIFIED", 128);
-    CHECK(og_svg != NULL);
-    if (og_svg) {
-        CHECK(strstr(og_svg, "width=\"1200\" height=\"630\"") != NULL);
-        CHECK(strstr(og_svg, "Release &lt;v2&gt;") != NULL);
-        CHECK(strstr(og_svg, "example.test") != NULL);
-        CHECK(strstr(og_svg, "<path fill=\"#0f172a\" d=\"M") != NULL);
-        free(og_svg);
-    }
+    // PNG drawing used by social cards (the card itself is covered by test_http)
+    struct png_image image;
+    const uint8_t white[3] = { 255, 255, 255 };
+    const uint8_t black[3] = { 0, 0, 0 };
+    CHECK(png_image_init(&image, 200, 60, white) == 0);
+    CHECK(png_draw_text(&image, 0, 0, 40, 200, "A very long title that cannot fit", black) <= 200);
+    size_t png_len = 0;
+    unsigned char *png = png_encode(&image, &png_len);
+    CHECK(png != NULL && png_len > 60U && memcmp(png, "\x89PNG", 4U) == 0);
+    free(png);
+    png_image_free(&image);
+    CHECK(png_image_init(&image, 5000, 10, white) != 0);
+
+    char word_slug[32];
+    CHECK(generate_word_slug(word_slug, sizeof(word_slug)) == 0 && is_valid_slug(word_slug, 31U));
+
+    // UTF-8 survives escaping; malformed sequences and control characters do not
+    char escaped[64];
+    html_escape("\xC8\x98tiri <b>", escaped, sizeof(escaped));
+    CHECK(strcmp(escaped, "\xC8\x98tiri &lt;b&gt;") == 0);
+    CHECK(is_valid_text("\xC8\x98tiri") && !is_valid_text("\xC0\xAF") && !is_valid_text("a\nb"));
 
     // In-memory rate limiter, IPv6 /64 grouping and the PBKDF2 concurrency bound
     CHECK(check_rate_limit("rate-key", 2) == 0);

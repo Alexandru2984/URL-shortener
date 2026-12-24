@@ -1,0 +1,41 @@
+{{>head.html}}
+<script src="{{@js/docs.js}}" defer></script>
+</head>
+{{>header.html}}
+<main id="main">
+<section class="hero compact"><h1>API</h1><p class="lead">Create links, QR codes and notes from your own tools. Everything is JSON over HTTPS.</p></section>
+<article class="narrow prose">
+<h2>Create a link</h2>
+<pre><code>curl {{base}}/shorten \
+  -H "Content-Type: application/json" \
+  -H "X-Creator-Token: csh_your_token" \
+  -d '{"url":"https://example.com/spring","custom_slug":"spring","ttl_hours":720}'</code></pre>
+<p>The answer contains <code>short_url</code>, <code>qr_url</code>, <code>stats_url</code> and a <code>manage_token</code>. The token is shown once. Send it as <code>X-Manage-Token</code> to change or delete the link:</p>
+<pre><code>curl -X PATCH {{base}}/api/manage/spring \
+  -H "Content-Type: application/json" \
+  -H "X-Manage-Token: your_manage_token" \
+  -d '{"url":"https://example.com/summer"}'</code></pre>
+<p>Add an <code>Idempotency-Key</code> header to make a retry safe: within 24 hours, the same key returns the same link.</p>
+<h2>Without a token</h2>
+<p>When the operator allows anonymous links, send the request without a token. The first answer is <code>428</code> with a <code>challenge</code>. Find a number so that the SHA-256 of <code>challenge:number</code> starts with <code>bits</code> zero bits, then repeat the request with <code>"pow":{"challenge":"…","solution":"…"}</code>. It takes a computer about a second and makes mass abuse expensive.</p>
+<h2>QR codes and images</h2>
+<pre><code>{{base}}/qr/spring.svg?fg=0f3d2e&amp;shape=rounded
+{{base}}/qr/spring.png?size=1024&amp;ecc=H
+{{base}}/og/spring.png
+{{base}}/badge/spring.svg?metric=visits</code></pre>
+<h2>Limits</h2>
+<p>Creation is limited to 20 requests a minute, reading to 60. A <code>429</code> answer includes <code>Retry-After</code>. Bulk requests take up to 25 links.</p>
+<h2>All endpoints</h2>
+<p>The full description is available as <a href="/openapi.json">OpenAPI 3.0</a>.</p>
+<div id="endpoints"><p class="help">Loading the list…</p></div>
+<h2>Try it</h2>
+<form id="console" class="card" novalidate>
+<div class="grid"><div class="field"><label for="method">Method</label><select id="method"><option>GET</option><option>POST</option><option>PATCH</option><option>DELETE</option></select></div><div class="field"><label for="path">Path</label><input id="path" type="text" value="/api/trends" autocapitalize="none" spellcheck="false"></div>
+<div class="field"><label for="header">Header</label><select id="header"><option value="">None</option><option>X-Creator-Token</option><option>X-Manage-Token</option><option>X-API-Key</option></select></div><div class="field"><label for="secret">Value</label><input id="secret" type="password" autocomplete="off"></div></div>
+<div class="field"><label for="body">Body</label><textarea id="body" rows="4" spellcheck="false" placeholder="JSON, for POST and PATCH"></textarea></div>
+<button class="button" type="submit">Send</button>
+<pre id="output" hidden></pre>
+</form>
+</article>
+</main>
+{{>footer.html}}

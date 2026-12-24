@@ -1,165 +1,13 @@
-#include "db.h"
-#include "handlers.h"
-#include "utils.h"
-#include <arpa/inet.h>
-#include <cjson/cJSON.h>
-#include <microhttpd.h>
-#include <netinet/in.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
-extern const char *g_api_key;
-extern const char *g_base_url;
-
-static int failures = 0;
-
-#define CHECK(condition) \
-    do { \
-        if (!(condition)) { \
-            fprintf(stderr, "check failed at %s:%d: %s\n", __FILE__, __LINE__, #condition); \
-            failures++; \
-        } \
-    } while (0)
-
-static void cleanup_test_files(const char *directory) {
-    char path[512];
-    snprintf(path, sizeof(path), "%s/data/shortener.db", directory);
-    unlink(path);
-    snprintf(path, sizeof(path), "%s/data/shortener.db-wal", directory);
-    unlink(path);
-    snprintf(path, sizeof(path), "%s/data/shortener.db-shm", directory);
-    unlink(path);
-    snprintf(path, sizeof(path), "%s/logs/access.log", directory);
-    unlink(path);
-    snprintf(path, sizeof(path), "%s/logs/error.log", directory);
-    unlink(path);
-    snprintf(path, sizeof(path), "%s/data", directory);
-    rmdir(path);
-    snprintf(path, sizeof(path), "%s/logs", directory);
-    rmdir(path);
-    rmdir(directory);
-}
-
-static int send_http_request_ex(uint16_t port, const char *method, const char *path,
-                                const char *api_key, const char *user_agent, const char *json_body,
-                                char *response_out, size_t response_out_len) {
-    int sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock < 0) return -1;
-
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    if (inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) != 1 ||
-        connect(sock, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        close(sock);
-        return -1;
-    }
-
-    char req[4096];
-    size_t body_len = json_body ? strlen(json_body) : 0;
-    int req_len = snprintf(
-        req, sizeof(req),
-        "%s %s HTTP/1.1\r\n"
-        "Host: c.micutu.com\r\n"
-        "Connection: close\r\n"
-        "User-Agent: %s\r\n"
-        "%s%s%s"
-        "%s"
-        "Content-Length: %zu\r\n\r\n"
-        "%s",
-        method, path,
-        user_agent ? user_agent : "curl/8.5.0",
-        api_key ? "X-API-Key: " : "",
-        api_key ? api_key : "",
-        api_key ? "\r\n" : "",
-        json_body ? "Content-Type: application/json\r\n" : "",
-        body_len,
-        json_body ? json_body : "");
-    if (req_len < 0 || (size_t)req_len >= sizeof(req)) {
-        close(sock);
-        return -1;
-    }
-
-    if (send(sock, req, (size_t)req_len, 0) != (ssize_t)req_len) {
-        close(sock);
-        return -1;
-    }
-
-    size_t total_read = 0;
-    while (total_read + 1U < response_out_len) {
-        ssize_t n = recv(sock, response_out + total_read, response_out_len - 1U - total_read, 0);
-        if (n <= 0) break;
-        total_read += (size_t)n;
-    }
-    response_out[total_read] = '\0';
-    close(sock);
-
-    int status_code = 0;
-    if (sscanf(response_out, "HTTP/%*d.%*d %d", &status_code) != 1) {
-        return -1;
-    }
-    return status_code;
-}
-
-static int send_http_request(uint16_t port, const char *method, const char *path,
-                             const char *api_key, const char *json_body,
-                             char *response_out, size_t response_out_len) {
-    return send_http_request_ex(port, method, path, api_key, "curl/8.5.0",
-                                json_body, response_out, response_out_len);
-}
-
-static const char *find_http_body(const char *raw_response) {
-    const char *sep = strstr(raw_response, "\r\n\r\n");
-    return sep ? (sep + 4) : "";
-}
+#include "http_test.h"
 
 int main(void) {
-    char directory[64] = "/tmp/shortener-http-test.XXXXXX";
-    char old_directory[512];
-    char data_path[96];
-    char logs_path[96];
-    CHECK(getcwd(old_directory, sizeof(old_directory)) != NULL);
-    int tmp_fd = mkstemp(directory);
-    CHECK(tmp_fd >= 0);
-    if (tmp_fd >= 0) {
-        close(tmp_fd);
-        unlink(directory);
-    }
-    CHECK(mkdir(directory, 0700) == 0);
-    snprintf(data_path, sizeof(data_path), "%s/data", directory);
-    snprintf(logs_path, sizeof(logs_path), "%s/logs", directory);
-    CHECK(mkdir(data_path, 0700) == 0);
-    CHECK(mkdir(logs_path, 0700) == 0);
-    CHECK(chdir(directory) == 0);
-
+    struct test_server server;
+    const uint16_t port = 18981;
     const char *admin_key = "test-admin-master-key-0123456789abcdef";
-    g_api_key = admin_key;
-    g_base_url = "https://c.micutu.com";
-    CHECK(init_db("data/shortener.db", "test-hmac-analytics-secret") == 0);
-
-    uint16_t port = 18981;
-    struct sockaddr_in listen_addr;
-    memset(&listen_addr, 0, sizeof(listen_addr));
-    listen_addr.sin_family = AF_INET;
-    listen_addr.sin_port = htons(port);
-    inet_pton(AF_INET, "127.0.0.1", &listen_addr.sin_addr);
-
-    struct MHD_Daemon *daemon = MHD_start_daemon(
-        MHD_USE_AUTO_INTERNAL_THREAD | MHD_USE_ERROR_LOG, 0, NULL, NULL,
-        &handle_request, NULL,
-        MHD_OPTION_NOTIFY_COMPLETED, request_completed, NULL,
-        MHD_OPTION_SOCK_ADDR_LEN, (socklen_t)sizeof(listen_addr),
-        (const struct sockaddr *)&listen_addr,
-        MHD_OPTION_END);
-    CHECK(daemon != NULL);
+    struct MHD_Daemon *daemon = test_server_start(&server, port, admin_key);
 
     if (daemon) {
-        char resp[16384];
+        static char resp[65536];
 
         // 1. Health & strict CSP headers (no 'unsafe-inline')
         CHECK(send_http_request(port, "GET", "/health", NULL, NULL, resp, sizeof(resp)) == 200);
@@ -169,14 +17,14 @@ int main(void) {
         CHECK(send_http_request(port, "HEAD", "/health", NULL, NULL, resp, sizeof(resp)) == 200);
 
         // 2. Static assets, OpenAPI 3.0 & SEO routes
-        CHECK(send_http_request(port, "GET", "/assets/styles.css", NULL, NULL, resp, sizeof(resp)) == 200);
-        CHECK(send_http_request(port, "GET", "/assets/index.js", NULL, NULL, resp, sizeof(resp)) == 200);
+        CHECK(send_http_request(port, "GET", "/assets/css/site.css", NULL, NULL, resp, sizeof(resp)) == 200);
+        CHECK(send_http_request(port, "GET", "/assets/js/home.js", NULL, NULL, resp, sizeof(resp)) == 200);
         CHECK(send_http_request(port, "GET", "/favicon.svg", NULL, NULL, resp, sizeof(resp)) == 200);
         CHECK(send_http_request(port, "GET", "/openapi.json", NULL, NULL, resp, sizeof(resp)) == 200);
         CHECK(strstr(resp, "\"openapi\": \"3.0.3\"") != NULL);
         CHECK(send_http_request(port, "GET", "/docs", NULL, NULL, resp, sizeof(resp)) == 200);
-        CHECK(strstr(resp, "Interactive C17 API Playground") != NULL);
-        CHECK(send_http_request(port, "GET", "/assets/docs.js", NULL, NULL, resp, sizeof(resp)) == 200);
+        CHECK(strstr(resp, "<form id=\"console\"") != NULL);
+        CHECK(send_http_request(port, "GET", "/assets/js/docs.js", NULL, NULL, resp, sizeof(resp)) == 200);
         CHECK(send_http_request(port, "GET", "/sitemap.xml", NULL, NULL, resp, sizeof(resp)) == 200);
         CHECK(strstr(resp, "<loc>https://c.micutu.com/</loc>") != NULL);
         CHECK(send_http_request(port, "GET", "/robots.txt", NULL, NULL, resp, sizeof(resp)) == 200);
@@ -357,11 +205,16 @@ int main(void) {
                                    "Mozilla/5.0 (compatible; TelegramBot; +https://telegram.org/bot)", NULL,
                                    resp, sizeof(resp)) == 200);
         CHECK(strstr(resp, "property=\"og:title\"") != NULL);
-        CHECK(strstr(resp, "property=\"og:image\" content=\"https://c.micutu.com/og/preview-me.svg\"") != NULL);
+        CHECK(strstr(resp, "property=\"og:image\" content=\"https://c.micutu.com/og/preview-me.png\"") != NULL);
 
-        // 13. 1200x630 Widescreen OpenGraph SVG Banner, Bio vCard (.vcf), Public Platform Pulse & Time-Window Routing
-        CHECK(send_http_request(port, "GET", "/og/preview-me.svg", NULL, NULL, resp, sizeof(resp)) == 200);
-        CHECK(strstr(resp, "width=\"1200\" height=\"630\"") != NULL);
+        // 13. Social card as PNG (networks do not render SVG; old .svg addresses redirect), Bio vCard (.vcf), Public Platform Pulse & Time-Window Routing
+        CHECK(send_http_request(port, "GET", "/og/preview-me.svg", NULL, NULL, resp, sizeof(resp)) == 308);
+        CHECK(strstr(resp, "Location: https://c.micutu.com/og/preview-me.png") != NULL);
+        CHECK(send_http_request(port, "GET", "/og/preview-me.png", NULL, NULL, resp, sizeof(resp)) == 200);
+        CHECK(strstr(resp, "Content-Type: image/png") != NULL);
+        const unsigned char *png = (const unsigned char *)find_http_body(resp);
+        CHECK(memcmp(png, "\x89PNG\r\n\x1a\n", 8U) == 0);
+        CHECK(png[18] == 0x04 && png[19] == 0xb0 && png[22] == 0x02 && png[23] == 0x76); // 1200x630
         CHECK(send_http_request(port, "GET", "/bio/e2e.vcf", NULL, NULL, resp, sizeof(resp)) == 200);
         CHECK(strstr(resp, "BEGIN:VCARD") != NULL);
         CHECK(send_http_request(port, "GET", "/api/trends", NULL, NULL, resp, sizeof(resp)) == 200);
@@ -377,13 +230,9 @@ int main(void) {
         CHECK(send_http_request(port, "DELETE", "/e2e-slug", admin_key, NULL, resp, sizeof(resp)) == 200);
         CHECK(send_http_request(port, "GET", "/e2e-slug", NULL, NULL, resp, sizeof(resp)) == 404);
 
-        MHD_stop_daemon(daemon);
     }
 
-    close_db();
-    CHECK(chdir(old_directory) == 0);
-    cleanup_test_files(directory);
-
+    test_server_stop(&server);
     if (failures != 0) return 1;
     puts("test_http: ok");
     return 0;
