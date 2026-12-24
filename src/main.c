@@ -20,9 +20,11 @@
 #define DEFAULT_PORT 8080
 #define DEFAULT_BIND_ADDRESS "127.0.0.1"
 #define CONNECTION_MEMORY_LIMIT (64U * 1024U)
+// Every production connection comes from the local reverse proxy, so a per-address cap
+// here would throttle all visitors together. NGINX enforces the per-client limits.
 #define CONNECTION_LIMIT 256U
-#define PER_IP_CONNECTION_LIMIT 32U
 #define CONNECTION_TIMEOUT_SECONDS 15U
+#define WORKER_THREADS 4U
 #define MAX_BASE_URL_LEN 400U
 #define MAX_API_KEY_LEN 1024U
 
@@ -157,6 +159,7 @@ static void *cleanup_thread_func(void *arg) {
             log_message("Cleanup: removed %d expired link(s)", cleaned);
         }
         int purged = cleanup_old_analytics(g_analytics_retention_days);
+        (void)cleanup_audit_logs();
         if (purged > 0) {
             log_message("Cleanup: purged %d analytics row(s) older than %d days",
                         purged, g_analytics_retention_days);
@@ -242,6 +245,7 @@ int main(void) {
         log_message("Startup cleanup: removed %d expired link(s)", cleaned);
     }
     int purged = cleanup_old_analytics(g_analytics_retention_days);
+    (void)cleanup_audit_logs();
     if (purged > 0) {
         log_message("Startup cleanup: purged %d old analytics row(s)", purged);
     }
@@ -254,6 +258,7 @@ int main(void) {
         log_error("API_KEY is shorter than 32 characters; rotate it for a stronger secret");
     }
 
+    handlers_init();
     struct MHD_Daemon *daemon;
 
     // Register signal handlers before starting worker activity.
@@ -275,7 +280,7 @@ int main(void) {
                               (const struct sockaddr *)&listen_address,
                               MHD_OPTION_CONNECTION_MEMORY_LIMIT, (size_t)CONNECTION_MEMORY_LIMIT,
                               MHD_OPTION_CONNECTION_LIMIT, CONNECTION_LIMIT,
-                              MHD_OPTION_PER_IP_CONNECTION_LIMIT, PER_IP_CONNECTION_LIMIT,
+                              MHD_OPTION_THREAD_POOL_SIZE, WORKER_THREADS,
                               MHD_OPTION_CONNECTION_TIMEOUT, CONNECTION_TIMEOUT_SECONDS,
                               MHD_OPTION_CLIENT_DISCIPLINE_LVL, 1,
                               MHD_OPTION_END);

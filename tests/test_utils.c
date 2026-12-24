@@ -1,5 +1,6 @@
 #include "utils.h"
 #include "qr.h"
+#include "ratelimit.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -221,6 +222,29 @@ int main(void) {
         CHECK(strstr(og_svg, "<path fill=\"#0f172a\" d=\"M") != NULL);
         free(og_svg);
     }
+
+    // In-memory rate limiter, IPv6 /64 grouping and the PBKDF2 concurrency bound
+    CHECK(check_rate_limit("rate-key", 2) == 0);
+    CHECK(rate_limit_peek("rate-key", 2, 60) == 0);
+    CHECK(check_rate_limit("rate-key", 2) == 0);
+    CHECK(rate_limit_peek("rate-key", 2, 60) != 0);
+    CHECK(check_rate_limit("rate-key", 2) != 0);
+    CHECK(check_rate_limit("other-key", 2) == 0);
+    CHECK(check_rate_limit("", 2) != 0);
+    char key_a[64], key_b[64];
+    rate_limit_client_key("2001:db8:1:2::1", key_a, sizeof(key_a));
+    rate_limit_client_key("2001:db8:1:2:ffff::9", key_b, sizeof(key_b));
+    CHECK(strcmp(key_a, key_b) == 0);
+    rate_limit_client_key("2001:db8:1:3::1", key_b, sizeof(key_b));
+    CHECK(strcmp(key_a, key_b) != 0);
+    rate_limit_client_key("198.51.100.7", key_a, sizeof(key_a));
+    CHECK(strcmp(key_a, "198.51.100.7") == 0);
+    CHECK(kdf_slot_acquire() == 0 && kdf_slot_acquire() == 0);
+    CHECK(kdf_slot_acquire() != 0);
+    kdf_slot_release();
+    CHECK(kdf_slot_acquire() == 0);
+    kdf_slot_release();
+    kdf_slot_release();
 
     if (failures != 0) return 1;
     puts("test_utils: ok");

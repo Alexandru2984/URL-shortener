@@ -3,6 +3,9 @@
 
 #include <microhttpd.h>
 
+// Call once before the daemon starts; worker threads only read the state it sets.
+void handlers_init(void);
+
 enum MHD_Result handle_request(void *cls, struct MHD_Connection *connection,
                                const char *url, const char *method,
                                const char *version, const char *upload_data,

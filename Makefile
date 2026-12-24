@@ -39,14 +39,14 @@ $(SRC_DIR)/%.o: $(SRC_DIR)/%.c
 $(BIN_DIR) $(BUILD_DIR):
 	mkdir -p $@
 
-$(TEST_UTILS): $(TEST_DIR)/test_utils.c $(SRC_DIR)/utils.c $(SRC_DIR)/utils.h $(SRC_DIR)/qr.c $(SRC_DIR)/qr.h | $(BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(TEST_DIR)/test_utils.c $(SRC_DIR)/utils.c $(SRC_DIR)/qr.c $(LDLIBS)
+$(TEST_UTILS): $(TEST_DIR)/test_utils.c $(SRC_DIR)/utils.c $(SRC_DIR)/utils.h $(SRC_DIR)/qr.c $(SRC_DIR)/qr.h $(SRC_DIR)/ratelimit.c | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(TEST_DIR)/test_utils.c $(SRC_DIR)/utils.c $(SRC_DIR)/qr.c $(SRC_DIR)/ratelimit.c $(LDLIBS)
 
 $(TEST_DB): $(TEST_DIR)/test_db.c $(SRC_DIR)/db.c $(SRC_DIR)/db.h $(SRC_DIR)/utils.c $(SRC_DIR)/utils.h | $(BUILD_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(TEST_DIR)/test_db.c $(SRC_DIR)/db.c $(SRC_DIR)/utils.c $(LDLIBS)
 
-$(TEST_HTTP): $(TEST_DIR)/test_http.c $(SRC_DIR)/handlers.c $(SRC_DIR)/db.c $(SRC_DIR)/utils.c $(SRC_DIR)/qr.c $(SRC_DIR)/assets.h | $(BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(TEST_DIR)/test_http.c $(SRC_DIR)/handlers.c $(SRC_DIR)/db.c $(SRC_DIR)/utils.c $(SRC_DIR)/qr.c $(LDLIBS)
+$(TEST_HTTP): $(TEST_DIR)/test_http.c $(SRC_DIR)/handlers.c $(SRC_DIR)/db.c $(SRC_DIR)/utils.c $(SRC_DIR)/qr.c $(SRC_DIR)/ratelimit.c $(SRC_DIR)/assets.h | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(TEST_DIR)/test_http.c $(SRC_DIR)/handlers.c $(SRC_DIR)/db.c $(SRC_DIR)/utils.c $(SRC_DIR)/qr.c $(SRC_DIR)/ratelimit.c $(LDLIBS)
 
 test: $(TEST_UTILS) $(TEST_DB) $(TEST_HTTP)
 	$(TEST_UTILS)

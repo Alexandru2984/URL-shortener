@@ -1,6 +1,7 @@
 #include "handlers.h"
 #include "db.h"
 #include "qr.h"
+#include "ratelimit.h"
 #include "utils.h"
 #include "assets.h"
 #include "index_html.h"
@@ -23,10 +24,13 @@
 
 static time_t g_start_time = 0;
 
+void handlers_init(void) {
+    g_start_time = time(NULL);
+}
+
 static long get_uptime_seconds(void) {
     time_t now = time(NULL);
-    if (g_start_time == 0) g_start_time = now;
-    return now >= g_start_time ? (long)(now - g_start_time) : 0L;
+    return g_start_time != 0 && now >= g_start_time ? (long)(now - g_start_time) : 0L;
 }
 
 #define MAX_URL_LEN 2048U
@@ -43,13 +47,22 @@ static long get_uptime_seconds(void) {
 
 #define CREATE_RATE_LIMIT 20
 #define UNLOCK_RATE_LIMIT 5
+#define UNLOCK_LINK_HOURLY_LIMIT 600
 #define STATS_RATE_LIMIT 60
 #define ADMIN_RATE_LIMIT 30
+
+#define AUTH_FAILURE_LIMIT 10
+
+static void scoped_key(const char *scope, const char *ip, char *key_out, size_t key_out_len) {
+    char client[64];
+    rate_limit_client_key(ip, client, sizeof(client));
+    snprintf(key_out, key_out_len, "%s:%s", scope, client);
+}
 
 static int scoped_rate_limit(const char *scope, const char *ip, int max_per_min) {
     if (!ip || !ip[0]) return -1;
     char key[128];
-    snprintf(key, sizeof(key), "%s:%s", scope ? scope : "default", ip);
+    scoped_key(scope, ip, key, sizeof(key));
     return check_rate_limit(key, max_per_min);
 }
 
@@ -109,6 +122,10 @@ static int send_error(struct MHD_Connection *connection, unsigned int status_cod
     int ret = send_json_response(connection, status_code, json_str);
     free(json_str);
     return ret;
+}
+
+static int send_busy(struct MHD_Connection *connection) {
+    return send_error(connection, MHD_HTTP_SERVICE_UNAVAILABLE, "Busy checking passwords. Try again in a moment.");
 }
 
 static int send_html(struct MHD_Connection *connection, unsigned int status_code,
@@ -242,6 +259,19 @@ static int check_create_permission(struct MHD_Connection *connection,
     return verify_creator_token(provided, actor_out, actor_len);
 }
 
+// Every rejected credential goes through here: failures are throttled per client and
+// only the first ones in a window are audited, so guessing cannot fill the database.
+static int reject_credentials(struct MHD_Connection *connection, const char *client_ip,
+                              const char *target) {
+    char key[128];
+    scoped_key("auth-failed", client_ip, key, sizeof(key));
+    if (check_rate_limit(key, AUTH_FAILURE_LIMIT) != 0) {
+        return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Too many failed attempts. Wait a minute.");
+    }
+    (void)record_audit_event("auth.failed", "anonymous", target, client_ip, "Invalid or missing credentials");
+    return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+}
+
 static int is_reserved_slug(const char *slug) {
     static const char *const reserved[] = {
         "admin", "api", "assets", "badge", "bio", "docs", "favicon.ico", "favicon.svg",
@@ -271,22 +301,24 @@ static int canonicalize_ip(const char *candidate, char *output, socklen_t output
 }
 
 static void get_client_ip(struct MHD_Connection *connection, char *output, socklen_t output_len) {
-    const char *forwarded_ip = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "X-Real-IP");
-    if (canonicalize_ip(forwarded_ip, output, output_len)) return;
-
+    snprintf(output, output_len, "%s", "unknown");
+    int peer_is_proxy = 0;
     const union MHD_ConnectionInfo *info = MHD_get_connection_info(
         connection, MHD_CONNECTION_INFO_CLIENT_ADDRESS);
-    if (info && info->client_addr) {
-        if (info->client_addr->sa_family == AF_INET) {
-            const struct sockaddr_in *address = (const struct sockaddr_in *)info->client_addr;
-            if (inet_ntop(AF_INET, &address->sin_addr, output, output_len)) return;
-        } else if (info->client_addr->sa_family == AF_INET6) {
-            const struct sockaddr_in6 *address = (const struct sockaddr_in6 *)info->client_addr;
-            if (inet_ntop(AF_INET6, &address->sin6_addr, output, output_len)) return;
-        }
+    if (info && info->client_addr && info->client_addr->sa_family == AF_INET) {
+        const struct sockaddr_in *address = (const struct sockaddr_in *)info->client_addr;
+        peer_is_proxy = (ntohl(address->sin_addr.s_addr) >> 24U) == 127U;
+        (void)inet_ntop(AF_INET, &address->sin_addr, output, output_len);
     }
 
-    snprintf(output, output_len, "%s", "unknown");
+    // X-Real-IP is only meaningful when it was set by the reverse proxy on this host.
+    if (peer_is_proxy) {
+        const char *forwarded_ip = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "X-Real-IP");
+        char forwarded[INET6_ADDRSTRLEN];
+        if (canonicalize_ip(forwarded_ip, forwarded, (socklen_t)sizeof(forwarded))) {
+            snprintf(output, output_len, "%s", forwarded);
+        }
+    }
 }
 
 static int record_request_visit(struct MHD_Connection *connection,
@@ -455,8 +487,7 @@ static int handle_shorten(struct MHD_Connection *connection, const char *client_
                           cJSON *json) {
     char actor[64];
     if (!check_create_permission(connection, actor, sizeof(actor))) {
-        (void)record_audit_event("auth.failed", "anonymous", "/shorten", client_ip, "Invalid API key or token");
-        return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+        return reject_credentials(connection, client_ip, "restricted");
     }
     if (scoped_rate_limit("create", client_ip, CREATE_RATE_LIMIT) != 0) {
         return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -600,16 +631,19 @@ static int handle_shorten(struct MHD_Connection *connection, const char *client_
         }
     }
 
+    if (opts.password && kdf_slot_acquire() != 0) return send_busy(connection);
     int insert_result = -1;
     int attempts = custom_slug_requested ? 1 : 5;
     for (int attempt = 0; attempt < attempts; attempt++) {
         if (!custom_slug_requested && generate_random_slug(slug, 8U) != 0) {
+            if (opts.password) kdf_slot_release();
             log_error("Secure random generator failed while creating a slug");
             return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "Could not allocate a secure slug");
         }
         insert_result = insert_link_ex(slug, final_url, &opts);
         if (insert_result == 0) break;
     }
+    if (opts.password) kdf_slot_release();
     if (insert_result != 0) {
         return send_error(connection, MHD_HTTP_CONFLICT,
                           custom_slug_requested ? "Custom slug already exists" : "Could not allocate a unique slug");
@@ -624,7 +658,7 @@ static int handle_bulk_shorten(struct MHD_Connection *connection, const char *cl
                                cJSON *json) {
     char actor[64];
     if (!check_create_permission(connection, actor, sizeof(actor))) {
-        return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+        return reject_credentials(connection, client_ip, "restricted");
     }
     if (scoped_rate_limit("create", client_ip, CREATE_RATE_LIMIT) != 0) {
         return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -715,10 +749,14 @@ static int handle_unlock(struct MHD_Connection *connection, const char *client_i
         return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid slug");
     }
 
-    char rate_key[INET6_ADDRSTRLEN + MAX_SLUG_LEN + 16U];
-    int rate_key_len = snprintf(rate_key, sizeof(rate_key), "unlock:%s:%s", client_ip, slug);
-    if (rate_key_len < 0 || (size_t)rate_key_len >= sizeof(rate_key) ||
-        check_rate_limit(rate_key, UNLOCK_RATE_LIMIT) != 0) {
+    // Limited per client and link, per client overall, and per link across all clients.
+    char scope[MAX_SLUG_LEN + 16U];
+    char link_key[MAX_SLUG_LEN + 16U];
+    snprintf(scope, sizeof(scope), "unlock/%s", slug);
+    snprintf(link_key, sizeof(link_key), "unlock-link:%s", slug);
+    if (scoped_rate_limit(scope, client_ip, UNLOCK_RATE_LIMIT) != 0 ||
+        scoped_rate_limit("unlock", client_ip, UNLOCK_RATE_LIMIT * 2) != 0 ||
+        rate_limit_hit(link_key, UNLOCK_LINK_HOURLY_LIMIT, 3600) != 0) {
         return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
     }
 
@@ -729,8 +767,10 @@ static int handle_unlock(struct MHD_Connection *connection, const char *client_i
     }
 
     char target_url[MAX_URL_BUFFER];
+    if (kdf_slot_acquire() != 0) return send_busy(connection);
     int db_result = get_link_with_password(slug, password->valuestring,
                                            target_url, sizeof(target_url));
+    kdf_slot_release();
     if (db_result == -2 || db_result == -3) return send_error(connection, MHD_HTTP_GONE, "Link expired or click limit reached");
     if (db_result == -5) return send_error(connection, MHD_HTTP_FORBIDDEN, "Link is not active yet");
     if (db_result == -6) return send_error(connection, MHD_HTTP_GONE, "Link is disabled");
@@ -764,8 +804,7 @@ static int handle_unlock(struct MHD_Connection *connection, const char *client_i
 static int handle_admin_update_link(struct MHD_Connection *connection, const char *client_ip,
                                     const char *slug, cJSON *json) {
     if (!check_admin_api_key(connection)) {
-        (void)record_audit_event("auth.failed", "anonymous", slug, client_ip, "Admin update unauthorized");
-        return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+        return reject_credentials(connection, client_ip, "restricted");
     }
     if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
         return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -819,8 +858,12 @@ static int handle_admin_update_link(struct MHD_Connection *connection, const cha
         new_password = pwd_item->valuestring;
     }
 
-    if (update_link(slug, target_url->valuestring, title, tags, ttl_hours,
-                    max_clicks, is_active, new_password) != 0) {
+    int hashes_password = new_password && new_password[0];
+    if (hashes_password && kdf_slot_acquire() != 0) return send_busy(connection);
+    int update_result = update_link(slug, target_url->valuestring, title, tags, ttl_hours,
+                                    max_clicks, is_active, new_password);
+    if (hashes_password) kdf_slot_release();
+    if (update_result != 0) {
         return send_error(connection, MHD_HTTP_NOT_FOUND, "Link not found");
     }
 
@@ -831,7 +874,7 @@ static int handle_admin_update_link(struct MHD_Connection *connection, const cha
 static int handle_admin_create_token(struct MHD_Connection *connection, const char *client_ip,
                                      cJSON *json) {
     if (!check_admin_api_key(connection)) {
-        return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+        return reject_credentials(connection, client_ip, "restricted");
     }
     if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
         return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -869,7 +912,7 @@ static int handle_admin_create_token(struct MHD_Connection *connection, const ch
 
 static int handle_admin_cleanup(struct MHD_Connection *connection, const char *client_ip) {
     if (!check_admin_api_key(connection)) {
-        return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+        return reject_credentials(connection, client_ip, "restricted");
     }
     if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
         return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -887,7 +930,7 @@ static int handle_admin_cleanup(struct MHD_Connection *connection, const char *c
 static int handle_admin_bulk_action(struct MHD_Connection *connection, const char *client_ip,
                                     cJSON *json) {
     if (!check_admin_api_key(connection)) {
-        return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+        return reject_credentials(connection, client_ip, "restricted");
     }
     if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
         return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -931,7 +974,7 @@ static int handle_admin_bulk_action(struct MHD_Connection *connection, const cha
 static int handle_admin_restore(struct MHD_Connection *connection, const char *client_ip,
                                 const cJSON *json) {
     if (!check_admin_api_key(connection)) {
-        return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+        return reject_credentials(connection, client_ip, "restricted");
     }
     if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
         return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -951,7 +994,7 @@ static int handle_admin_restore(struct MHD_Connection *connection, const char *c
 
 static int handle_admin_maintenance(struct MHD_Connection *connection, const char *client_ip) {
     if (!check_admin_api_key(connection)) {
-        return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+        return reject_credentials(connection, client_ip, "restricted");
     }
     if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
         return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -970,7 +1013,7 @@ static int handle_admin_maintenance(struct MHD_Connection *connection, const cha
 static int handle_admin_add_blacklist(struct MHD_Connection *connection,
                                       const char *client_ip, const cJSON *json) {
     if (!check_admin_api_key(connection)) {
-        return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+        return reject_credentials(connection, client_ip, "restricted");
     }
     if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
         return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -1511,7 +1554,7 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
 
     if (strcmp(url, "/api/admin/links") == 0) {
         if (!check_admin_api_key(connection)) {
-            return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+            return reject_credentials(connection, client_ip, "restricted");
         }
         if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
             return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -1529,7 +1572,7 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
 
     if (strcmp(url, "/api/admin/export.csv") == 0) {
         if (!check_admin_api_key(connection)) {
-            return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+            return reject_credentials(connection, client_ip, "restricted");
         }
         if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
             return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -1543,7 +1586,7 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
 
     if (strcmp(url, "/api/admin/backup.json") == 0) {
         if (!check_admin_api_key(connection)) {
-            return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+            return reject_credentials(connection, client_ip, "restricted");
         }
         if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
             return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -1557,7 +1600,7 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
 
     if (strcmp(url, "/api/admin/tokens") == 0) {
         if (!check_admin_api_key(connection)) {
-            return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+            return reject_credentials(connection, client_ip, "restricted");
         }
         if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
             return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -1571,7 +1614,7 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
 
     if (strcmp(url, "/api/admin/audit") == 0) {
         if (!check_admin_api_key(connection)) {
-            return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+            return reject_credentials(connection, client_ip, "restricted");
         }
         if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
             return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -1585,7 +1628,7 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
 
     if (strcmp(url, "/api/admin/system") == 0) {
         if (!check_admin_api_key(connection)) {
-            return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+            return reject_credentials(connection, client_ip, "restricted");
         }
         if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
             return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -1599,7 +1642,7 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
 
     if (strcmp(url, "/api/admin/blacklist") == 0) {
         if (!check_admin_api_key(connection)) {
-            return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+            return reject_credentials(connection, client_ip, "restricted");
         }
         if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
             return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -1613,7 +1656,7 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
 
     if (strcmp(url, "/metrics") == 0) {
         if (!check_admin_api_key(connection)) {
-            return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+            return reject_credentials(connection, client_ip, "restricted");
         }
         if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
             return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -1866,8 +1909,7 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
 static int handle_delete(struct MHD_Connection *connection, const char *url,
                          const char *client_ip) {
     if (!check_admin_api_key(connection)) {
-        (void)record_audit_event("auth.failed", "anonymous", url, client_ip, "Unauthorized DELETE");
-        return send_error(connection, MHD_HTTP_UNAUTHORIZED, "Invalid or missing API key");
+        return reject_credentials(connection, client_ip, "restricted");
     }
     if (scoped_rate_limit("admin", client_ip, ADMIN_RATE_LIMIT) != 0) {
         return send_error(connection, MHD_HTTP_TOO_MANY_REQUESTS, "Rate limit exceeded");

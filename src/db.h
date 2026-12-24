@@ -70,11 +70,11 @@ char *get_public_trends_json(void);
 char *get_prometheus_metrics(long uptime_seconds);
 char *get_system_diagnostics_json(long uptime_seconds);
 
-int check_rate_limit(const char *ip, int max_requests_per_min);
 int delete_link(const char *slug);
 int bulk_admin_action(const char *action, const char *const *slugs, int slug_count);
 int cleanup_expired_links(void);
 int cleanup_old_analytics(int retention_days);
+int cleanup_audit_logs(void);
 char *run_db_maintenance_json(void);
 
 // Scoped creator tokens

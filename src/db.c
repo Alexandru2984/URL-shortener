@@ -6,7 +6,6 @@
 #include <openssl/crypto.h>
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,8 +14,6 @@
 
 sqlite3 *db = NULL;
 
-static pthread_mutex_t rate_cleanup_mutex = PTHREAD_MUTEX_INITIALIZER;
-static time_t last_rate_cleanup = 0;
 static const char *analytics_hmac_key = NULL;
 
 #define ANALYTICS_HASH_PREFIX "hmac-sha256:v1:"
@@ -293,11 +290,6 @@ int init_db(const char *db_path, const char *analytics_key) {
         "device_type TEXT DEFAULT 'unknown',"
         "referrer_domain TEXT DEFAULT 'direct',"
         "timestamp DATETIME DEFAULT CURRENT_TIMESTAMP);";
-    static const char rate_limit_sql[] =
-        "CREATE TABLE IF NOT EXISTS rate_limit ("
-        "id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        "ip TEXT NOT NULL,"
-        "timestamp DATETIME DEFAULT CURRENT_TIMESTAMP);";
     static const char tokens_sql[] =
         "CREATE TABLE IF NOT EXISTS api_tokens ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -350,13 +342,13 @@ int init_db(const char *db_path, const char *analytics_key) {
         ensure_table_column("visits", "device_type", "TEXT DEFAULT 'unknown'") != 0 ||
         ensure_table_column("visits", "referrer_domain", "TEXT DEFAULT 'direct'") != 0 ||
         ensure_table_column("visits", "country_code", "TEXT DEFAULT 'XX'") != 0 ||
-        exec_sql("create rate limit table", rate_limit_sql) != 0 ||
+        // Older releases kept raw client addresses here; limits now live in memory only.
+        exec_sql("drop persisted rate limits", "DROP TABLE IF EXISTS rate_limit;") != 0 ||
         exec_sql("create api tokens table", tokens_sql) != 0 ||
         exec_sql("create audit logs table", audit_sql) != 0 ||
         exec_sql("create domain blacklist table", blacklist_sql) != 0 ||
         exec_sql("create visits index", "CREATE INDEX IF NOT EXISTS idx_visits_slug ON visits(slug);") != 0 ||
         exec_sql("create visits ts index", "CREATE INDEX IF NOT EXISTS idx_visits_slug_ts ON visits(slug, timestamp);") != 0 ||
-        exec_sql("create rate limit index", "CREATE INDEX IF NOT EXISTS idx_rate_limit_ip_ts ON rate_limit(ip, timestamp);") != 0 ||
         exec_sql("create expiration index", "CREATE INDEX IF NOT EXISTS idx_links_expires_at ON links(expires_at);") != 0 ||
         exec_sql("create idempotency index", "CREATE INDEX IF NOT EXISTS idx_links_idemp ON links(idempotency_key);") != 0 ||
         exec_sql("create audit ts index", "CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_logs(created_at DESC);") != 0 ||
@@ -1642,39 +1634,6 @@ char *get_system_diagnostics_json(long uptime_seconds) {
     return json;
 }
 
-static void cleanup_stale_rate_limit_entries(void) {
-    time_t now = time(NULL);
-    if (now == (time_t)-1) return;
-
-    pthread_mutex_lock(&rate_cleanup_mutex);
-    if (now - last_rate_cleanup >= 60) {
-        if (exec_sql("clean stale rate limit rows",
-                     "DELETE FROM rate_limit WHERE timestamp <= datetime('now', '-1 minute');") == 0) {
-            last_rate_cleanup = now;
-        }
-    }
-    pthread_mutex_unlock(&rate_cleanup_mutex);
-}
-
-int check_rate_limit(const char *ip, int max_requests_per_min) {
-    if (!ip || !ip[0] || max_requests_per_min < 1) return -1;
-    cleanup_stale_rate_limit_entries();
-
-    static const char sql[] =
-        "INSERT INTO rate_limit (ip) "
-        "SELECT ? WHERE (SELECT COUNT(*) FROM rate_limit "
-        "WHERE ip = ? AND timestamp > datetime('now', '-1 minute')) < ?;";
-    sqlite3_stmt *statement = NULL;
-    if (sqlite3_prepare_v2(db, sql, -1, &statement, NULL) != SQLITE_OK) return -1;
-    sqlite3_bind_text(statement, 1, ip, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(statement, 2, ip, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(statement, 3, max_requests_per_min);
-    int rc = sqlite3_step(statement);
-    int inserted = sqlite3_changes(db);
-    sqlite3_finalize(statement);
-    return rc == SQLITE_DONE && inserted == 1 ? 0 : -1;
-}
-
 int delete_link(const char *slug) {
     DB_GUARD();
     if (!slug || exec_sql("begin link deletion", "BEGIN IMMEDIATE;") != 0) return -1;
@@ -1799,19 +1758,25 @@ int cleanup_old_analytics(int retention_days) {
     return rc == SQLITE_DONE ? deleted : -1;
 }
 
+int cleanup_audit_logs(void) {
+    DB_GUARD();
+    // Age bound first, then a hard cap, so the log cannot grow without limit.
+    if (exec_sql("purge old audit rows",
+                 "DELETE FROM audit_logs WHERE created_at < datetime('now', '-365 days');") != 0) return -1;
+    int deleted = sqlite3_changes(db);
+    if (exec_sql("cap audit rows",
+                 "DELETE FROM audit_logs WHERE id <= (SELECT MAX(id) FROM audit_logs) - 50000;") != 0) return -1;
+    return deleted + sqlite3_changes(db);
+}
+
 char *run_db_maintenance_json(void) {
     DB_GUARD();
     int expired_purged = cleanup_expired_links();
     if (expired_purged < 0) expired_purged = 0;
 
-    int ratelimits_purged = 0;
+    int audit_purged = cleanup_audit_logs();
+    if (audit_purged < 0) audit_purged = 0;
     sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(db, "DELETE FROM rate_limit WHERE timestamp < datetime('now', '-5 minutes');", -1, &stmt, NULL) == SQLITE_OK) {
-        if (sqlite3_step(stmt) == SQLITE_DONE) {
-            ratelimits_purged = sqlite3_changes(db);
-        }
-        sqlite3_finalize(stmt);
-    }
 
     (void)exec_sql("pragma optimize", "PRAGMA optimize;");
     int wal_frames = 0;
@@ -1834,7 +1799,7 @@ char *run_db_maintenance_json(void) {
     if (!root) return NULL;
     cJSON_AddStringToObject(root, "status", "ok");
     cJSON_AddNumberToObject(root, "expired_purged", expired_purged);
-    cJSON_AddNumberToObject(root, "ratelimits_purged", ratelimits_purged);
+    cJSON_AddNumberToObject(root, "audit_purged", audit_purged);
     cJSON_AddNumberToObject(root, "wal_frames", wal_frames);
     cJSON_AddNumberToObject(root, "wal_checkpointed", wal_checkpointed);
     cJSON_AddNumberToObject(root, "db_size_bytes", (double)db_bytes);

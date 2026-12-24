@@ -1611,7 +1611,7 @@
 "        const res = await fetch('/api/admin/maintenance', { method: 'POST', headers: headers(true), body: '{}' });\n" \
 "        const data = await res.json();\n" \
 "        if (res.ok && data) {\n" \
-"          setStatus(dashboardStatus, 'SQLite optimized: purged ' + count(data.expired_purged) + ' expired links, ' + count(data.ratelimits_purged) + ' rate-limit windows, WAL checkpointed (' + count(data.db_size_bytes) + ' bytes).');\n" \
+"          setStatus(dashboardStatus, 'SQLite optimized: purged ' + count(data.expired_purged) + ' expired links, ' + count(data.audit_purged) + ' old audit rows, WAL checkpointed (' + count(data.db_size_bytes) + ' bytes).');\n" \
 "          loadLinks();\n" \
 "        } else {\n" \
 "          setStatus(dashboardStatus, 'Maintenance failed.');\n" \

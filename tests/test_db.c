@@ -73,6 +73,7 @@ int main(void) {
                        "url TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, expires_at DATETIME, password TEXT);"
                        "CREATE TABLE visits (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, ip TEXT, user_agent TEXT, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP);"
                        "INSERT INTO links (slug, url, password) VALUES ('legacy', 'https://example.test/legacy', 'old-password');"
+                       "CREATE TABLE rate_limit (id INTEGER PRIMARY KEY, ip TEXT, timestamp DATETIME);"
                        "INSERT INTO visits (slug, ip, user_agent) VALUES ('legacy', '198.51.100.10', 'legacy-agent');",
                        NULL, NULL, NULL) == SQLITE_OK);
     CHECK(sqlite3_close(legacy_db) == SQLITE_OK);
@@ -323,9 +324,11 @@ int main(void) {
         free(audit_json);
     }
 
-    CHECK(check_rate_limit("test-rate-key", 2) == 0);
-    CHECK(check_rate_limit("test-rate-key", 2) == 0);
-    CHECK(check_rate_limit("test-rate-key", 2) != 0);
+    // Rate limits must never leave client addresses in the database
+    CHECK(sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'rate_limit';", -1, &statement, NULL) == SQLITE_OK);
+    CHECK(sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int(statement, 0) == 0);
+    sqlite3_finalize(statement);
+    CHECK(cleanup_audit_logs() == 0);
 
     // Test Domain Blacklist & Forward Query
     CHECK(add_domain_blacklist("malicious.test", "Malware host") == 0);
