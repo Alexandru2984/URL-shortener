@@ -4,7 +4,7 @@ CPPFLAGS := -I./src -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -D_FORTIFY_SOURC
 CFLAGS := -std=c17 -O2 -g -Wall -Wextra -Werror -Wconversion -Wshadow -Wformat=2 \
           -Wstrict-prototypes -Werror=implicit-function-declaration -fstack-protector-strong -fPIE
 LDFLAGS := -pie -Wl,-z,relro,-z,now
-LDLIBS := -lmicrohttpd -lsqlite3 -lcjson -lcrypto -lz -pthread
+LDLIBS := -lmicrohttpd -lsqlite3 -lcjson -lcrypto -lz -lm -pthread
 DEPFLAGS := -MMD -MP
 
 SRC_DIR := src

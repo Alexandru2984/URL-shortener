@@ -1215,6 +1215,31 @@ static int append_body(struct connection_info_struct *info, const char *data, si
     return 0;
 }
 
+static int dispatch(struct MHD_Connection *connection, const char *url, const char *method,
+                    const struct connection_info_struct *info) {
+    char client_ip[INET6_ADDRSTRLEN];
+    get_client_ip(connection, client_ip, (socklen_t)sizeof(client_ip));
+
+    if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
+        return handle_get(connection, url, client_ip, method[0] == 'H');
+    }
+    if (strcmp(method, "DELETE") == 0) return handle_delete(connection, url, client_ip);
+    if (strcmp(method, "OPTIONS") == 0) return send_empty_response(connection, MHD_HTTP_NO_CONTENT);
+    if (strcmp(method, "POST") != 0 && strcmp(method, "PUT") != 0 && strcmp(method, "PATCH") != 0) {
+        return send_error(connection, MHD_HTTP_METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+
+    if (info->body_too_large) return send_error(connection, MHD_HTTP_CONTENT_TOO_LARGE, "Payload too large");
+    if (!is_json_content_type(connection)) {
+        return send_error(connection, MHD_HTTP_UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json");
+    }
+    cJSON *json = parse_json_body(info);
+    if (!json) return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid JSON object");
+    int ret = handle_write(connection, method, url, client_ip, json);
+    cJSON_Delete(json);
+    return ret;
+}
+
 enum MHD_Result handle_request(void *cls, struct MHD_Connection *connection,
                                const char *url, const char *method,
                                const char *version, const char *upload_data,
@@ -1237,27 +1262,7 @@ enum MHD_Result handle_request(void *cls, struct MHD_Connection *connection,
         return stored == 0 ? MHD_YES : MHD_NO;
     }
 
-    char client_ip[INET6_ADDRSTRLEN];
-    get_client_ip(connection, client_ip, (socklen_t)sizeof(client_ip));
-
-    if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
-        return handle_get(connection, url, client_ip, method[0] == 'H');
-    }
-    if (strcmp(method, "DELETE") == 0) return handle_delete(connection, url, client_ip);
-    if (strcmp(method, "OPTIONS") == 0) return send_empty_response(connection, MHD_HTTP_NO_CONTENT);
-    if (strcmp(method, "POST") != 0 && strcmp(method, "PUT") != 0 && strcmp(method, "PATCH") != 0) {
-        return send_error(connection, MHD_HTTP_METHOD_NOT_ALLOWED, "Method not allowed");
-    }
-
-    if (info->body_too_large) return send_error(connection, MHD_HTTP_CONTENT_TOO_LARGE, "Payload too large");
-    if (!is_json_content_type(connection)) {
-        return send_error(connection, MHD_HTTP_UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json");
-    }
-    cJSON *json = parse_json_body(info);
-    if (!json) return send_error(connection, MHD_HTTP_BAD_REQUEST, "Invalid JSON object");
-    int ret = handle_write(connection, method, url, client_ip, json);
-    cJSON_Delete(json);
-    return ret;
+    return (enum MHD_Result)dispatch(connection, url, method, info);
 }
 
 void request_completed(void *cls, struct MHD_Connection *connection,

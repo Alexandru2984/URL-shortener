@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 #include <fcntl.h>
@@ -30,7 +31,8 @@
 #define MAX_BASE_URL_LEN 400U
 #define MAX_API_KEY_LEN 1024U
 
-static volatile sig_atomic_t running = 1;
+// Written by the signal handler and read by the cleanup thread: lock-free atomics are safe for both.
+static atomic_int running = 1;
 static int g_analytics_retention_days = 90;
 static char api_key_from_file[MAX_API_KEY_LEN + 1U];
 static char analytics_key_from_file[MAX_API_KEY_LEN + 1U];

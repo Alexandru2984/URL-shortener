@@ -66,7 +66,7 @@ int http_send(struct MHD_Connection *connection, unsigned int status_code,
         return MHD_NO;
     }
     add_response_headers(response, reply);
-    int ret = MHD_queue_response(connection, status_code, response);
+    int ret = (int)MHD_queue_response(connection, status_code, response);
     MHD_destroy_response(response);
     return ret;
 }
