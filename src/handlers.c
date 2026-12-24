@@ -289,7 +289,7 @@ static void get_client_ip(struct MHD_Connection *connection, char *output, sockl
     snprintf(output, output_len, "%s", "unknown");
 }
 
-static void record_request_visit(struct MHD_Connection *connection,
+static int record_request_visit(struct MHD_Connection *connection,
                                  const char *slug, const char *client_ip) {
     const char *ua = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "User-Agent");
     const char *ref = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "Referer");
@@ -303,9 +303,19 @@ static void record_request_visit(struct MHD_Connection *connection,
     classify_user_agent(ua, device, sizeof(device));
     classify_referrer(ref, g_base_url, ref_domain, sizeof(ref_domain));
 
-    if (record_visit_geo(slug, client_ip, device, ref_domain, cc) != 0) {
+    int result = record_visit_geo(slug, client_ip, device, ref_domain, cc);
+    if (result == -1) {
         log_error("Could not record visit for %s", slug);
+        // Losing one analytics row is acceptable; losing track of a click limit is not.
+        if (!is_click_limited_link(slug)) return 0;
     }
+    return result;
+}
+
+static int is_speculative_request(struct MHD_Connection *connection) {
+    const char *purpose = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "Sec-Purpose");
+    if (!purpose) purpose = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "Purpose");
+    return purpose && strstr(purpose, "prefetch") != NULL;
 }
 
 static int is_json_content_type(struct MHD_Connection *connection) {
@@ -732,8 +742,10 @@ static int handle_unlock(struct MHD_Connection *connection, const char *client_i
         return send_error(connection, MHD_HTTP_NOT_FOUND, "Not found");
     }
 
-    // Record visit on successful unlock so password-protected links track visits and enforce max_clicks
-    record_request_visit(connection, slug, client_ip);
+    // Claim the click before revealing the destination so max_clicks cannot be raced
+    int visit_result = record_request_visit(connection, slug, client_ip);
+    if (visit_result == -3) return send_error(connection, MHD_HTTP_GONE, "Link expired or click limit reached");
+    if (visit_result != 0) return send_error(connection, MHD_HTTP_SERVICE_UNAVAILABLE, "Could not open this link right now");
 
     cJSON *response_json = cJSON_CreateObject();
     if (!response_json || !cJSON_AddStringToObject(response_json, "url", target_url)) {
@@ -1380,7 +1392,8 @@ static int handle_badge_request(struct MHD_Connection *connection, const char *r
     return send_dynamic_buffer(connection, MHD_HTTP_OK, svg, "image/svg+xml; charset=utf-8", NULL);
 }
 
-static int handle_get(struct MHD_Connection *connection, const char *url, const char *client_ip) {
+static int handle_get(struct MHD_Connection *connection, const char *url, const char *client_ip,
+                      int is_head) {
     if (strcmp(url, "/health") == 0) {
         return send_json_response(connection, MHD_HTTP_OK, "{\"status\":\"ok\"}");
     }
@@ -1822,8 +1835,22 @@ static int handle_get(struct MHD_Connection *connection, const char *url, const 
         }
     }
 
-    record_request_visit(connection, slug, client_ip);
-    log_message("Redirected short link: %s", slug);
+    // HEAD requests and browser prefetches are not visits. They must not use up a
+    // click, and a limited link does not reveal its destination to them either.
+    if (is_head || is_speculative_request(connection)) {
+        if (is_click_limited_link(slug)) return send_empty_response(connection, is_head ? MHD_HTTP_OK : MHD_HTTP_SERVICE_UNAVAILABLE);
+    } else {
+        int visit_result = record_request_visit(connection, slug, client_ip);
+        if (visit_result == -3) {
+            return send_error_page(connection, MHD_HTTP_GONE, "Link Expired",
+                                   "This short link has expired or reached its maximum click limit.");
+        }
+        if (visit_result != 0) {
+            return send_error_page(connection, MHD_HTTP_SERVICE_UNAVAILABLE, "Try Again",
+                                   "This link could not be opened right now.");
+        }
+        log_message("Redirected short link: %s", slug);
+    }
 
     static const char empty[] = "";
     struct MHD_Response *response = MHD_create_response_from_buffer(
@@ -1957,7 +1984,7 @@ enum MHD_Result handle_request(void *cls, struct MHD_Connection *connection,
     }
 
     if (strcasecmp(method, "GET") == 0 || strcasecmp(method, "HEAD") == 0) {
-        return handle_get(connection, url, client_ip);
+        return handle_get(connection, url, client_ip, strcasecmp(method, "HEAD") == 0);
     }
 
     if (strcasecmp(method, "DELETE") == 0) {

@@ -47,6 +47,8 @@ int get_link_for_visitor(const char *slug, const char *device_type,
                          int *requires_pwd, int *redirect_code_out);
 int get_link_with_password(const char *slug, const char *password, char *url_out, size_t url_out_len);
 
+// Visits are claimed atomically: 0 = recorded, -3 = click limit already reached, -1 = error.
+int is_click_limited_link(const char *slug);
 int record_visit(const char *slug, const char *ip);
 int record_visit_ex(const char *slug, const char *ip,
                     const char *device_type, const char *referrer_domain);

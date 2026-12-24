@@ -22,6 +22,22 @@ static const char *analytics_hmac_key = NULL;
 #define ANALYTICS_HASH_PREFIX "hmac-sha256:v1:"
 #define ANALYTICS_HASH_LEN 80U
 
+// One SQLite connection is shared by the HTTP workers and the cleanup thread. SQLite
+// serializes single calls, but BEGIN/COMMIT blocks and sqlite3_changes() span several
+// of them, so every multi-call operation holds the (recursive) connection mutex.
+static sqlite3_mutex *db_guard_acquire(void) {
+    sqlite3_mutex *mutex = db ? sqlite3_db_mutex(db) : NULL;
+    sqlite3_mutex_enter(mutex);
+    return mutex;
+}
+
+static void db_guard_release(sqlite3_mutex *const *mutex) {
+    sqlite3_mutex_leave(*mutex);
+}
+
+#define DB_GUARD() \
+    __attribute__((cleanup(db_guard_release), unused)) sqlite3_mutex *const db_guard = db_guard_acquire()
+
 static int hash_visitor_ip(const char *ip, char *hash_out, size_t hash_out_len) {
     if (!analytics_hmac_key || !analytics_hmac_key[0] || !ip || !ip[0] ||
         hash_out_len < ANALYTICS_HASH_LEN || strlen(analytics_hmac_key) > (size_t)INT_MAX) {
@@ -398,17 +414,19 @@ int insert_link_ex(const char *slug, const char *url, const struct link_options 
         "CASE WHEN ? > 0 THEN datetime('now', '+' || ? || ' hours') ELSE NULL END, "
         "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0);";
 
-    sqlite3_stmt *statement = NULL;
-    if (sqlite3_prepare_v2(db, sql, -1, &statement, NULL) != SQLITE_OK) return -1;
-
+    // Key derivation is deliberately slow; finish it before taking the database guard.
     char password_hash[128];
     const char *stored_password = NULL;
     if (password && password[0] != '\0') {
-        if (hash_password(password, password_hash, sizeof(password_hash)) != 0) {
-            sqlite3_finalize(statement);
-            return -1;
-        }
+        if (hash_password(password, password_hash, sizeof(password_hash)) != 0) return -1;
         stored_password = password_hash;
+    }
+
+    DB_GUARD();
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &statement, NULL) != SQLITE_OK) {
+        OPENSSL_cleanse(password_hash, sizeof(password_hash));
+        return -1;
     }
 
     sqlite3_bind_text(statement, 1, slug, -1, SQLITE_TRANSIENT);
@@ -453,6 +471,7 @@ int insert_link_ex(const char *slug, const char *url, const struct link_options 
 }
 
 int find_slug_by_idempotency_key(const char *idempotency_key, char *slug_out, size_t slug_out_len) {
+    DB_GUARD();
     if (!idempotency_key || !idempotency_key[0] || !slug_out || slug_out_len == 0) return -1;
 
     static const char sql[] =
@@ -500,21 +519,22 @@ int update_link(const char *slug, const char *new_url, const char *title,
         "password = CASE WHEN ? = 1 THEN ? ELSE password END "
         "WHERE slug = ?;";
 
-    sqlite3_stmt *statement = NULL;
-    if (sqlite3_prepare_v2(db, sql, -1, &statement, NULL) != SQLITE_OK) return -1;
-
     char password_hash[128];
     const char *password_to_store = NULL;
     int update_password = 0;
     if (new_password != NULL) {
         update_password = 1;
         if (new_password[0] != '\0') {
-            if (hash_password(new_password, password_hash, sizeof(password_hash)) != 0) {
-                sqlite3_finalize(statement);
-                return -1;
-            }
+            if (hash_password(new_password, password_hash, sizeof(password_hash)) != 0) return -1;
             password_to_store = password_hash;
         }
+    }
+
+    DB_GUARD();
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &statement, NULL) != SQLITE_OK) {
+        OPENSSL_cleanse(password_hash, sizeof(password_hash));
+        return -1;
     }
 
     sqlite3_bind_text(statement, 1, new_url, -1, SQLITE_TRANSIENT);
@@ -552,6 +572,7 @@ static int copy_column_text(sqlite3_stmt *statement, int column, char *output, s
 int get_link_for_visitor(const char *slug, const char *device_type,
                          const char *country_code, char *url_out, size_t url_out_len,
                          int *requires_password, int *redirect_code_out) {
+    DB_GUARD();
     if (!slug || !url_out || url_out_len == 0 || !requires_password) return -1;
     *requires_password = 0;
     if (redirect_code_out) *redirect_code_out = 302;
@@ -678,6 +699,7 @@ static void opportunistic_password_rehash(const char *slug, const char *previous
         return;
     }
 
+    DB_GUARD();
     static const char sql[] = "UPDATE links SET password = ? WHERE slug = ? AND password = ?;";
     sqlite3_stmt *statement = NULL;
     if (sqlite3_prepare_v2(db, sql, -1, &statement, NULL) != SQLITE_OK) {
@@ -695,10 +717,9 @@ static void opportunistic_password_rehash(const char *slug, const char *previous
     sqlite3_finalize(statement);
 }
 
-int get_link_with_password(const char *slug, const char *password_in,
-                           char *url_out, size_t url_out_len) {
-    if (!slug || !password_in || !url_out || url_out_len == 0) return -1;
-
+static int load_protected_link(const char *slug, char *hash_out, size_t hash_out_len,
+                               char *url_out, size_t url_out_len) {
+    DB_GUARD();
     static const char sql[] =
         "SELECT url, password, "
         "expires_at IS NOT NULL AND datetime('now') > expires_at, "
@@ -712,43 +733,31 @@ int get_link_with_password(const char *slug, const char *password_in,
     sqlite3_bind_text(statement, 1, slug, -1, SQLITE_TRANSIENT);
 
     int result = -1;
-    char previous_hash[128];
-    previous_hash[0] = '\0';
     if (sqlite3_step(statement) == SQLITE_ROW) {
-        int is_expired = sqlite3_column_int(statement, 2);
-        int is_scheduled = sqlite3_column_int(statement, 3);
-        int is_active = sqlite3_column_int(statement, 4);
         int max_clicks = sqlite3_column_int(statement, 5);
-        int clicks_count = sqlite3_column_int(statement, 6);
-
-        if (!is_active) {
-            result = -6;
-        } else if (is_scheduled) {
-            result = -5;
-        } else if (is_expired) {
-            result = -2;
-        } else if (max_clicks > 0 && clicks_count >= max_clicks) {
-            result = -3;
-        } else {
-            const unsigned char *stored_password = sqlite3_column_text(statement, 1);
-            if (!stored_password || !verify_password(password_in, (const char *)stored_password)) {
-                result = -4;
-            } else {
-                size_t password_len = strnlen((const char *)stored_password, sizeof(previous_hash));
-                if (password_len >= sizeof(previous_hash) ||
-                    copy_column_text(statement, 0, url_out, url_out_len) != 0) {
-                    result = -1;
-                } else {
-                    memcpy(previous_hash, stored_password, password_len + 1U);
-                    result = 0;
-                }
-            }
-        }
+        if (!sqlite3_column_int(statement, 4)) result = -6;
+        else if (sqlite3_column_int(statement, 3)) result = -5;
+        else if (sqlite3_column_int(statement, 2)) result = -2;
+        else if (max_clicks > 0 && sqlite3_column_int(statement, 6) >= max_clicks) result = -3;
+        else if (sqlite3_column_bytes(statement, 1) == 0) result = -4;
+        else if (copy_column_text(statement, 1, hash_out, hash_out_len) == 0 &&
+                 copy_column_text(statement, 0, url_out, url_out_len) == 0) result = 0;
     }
     sqlite3_finalize(statement);
+    return result;
+}
 
-    if (result == 0) opportunistic_password_rehash(slug, previous_hash, password_in);
-    OPENSSL_cleanse(previous_hash, sizeof(previous_hash));
+int get_link_with_password(const char *slug, const char *password_in,
+                           char *url_out, size_t url_out_len) {
+    if (!slug || !password_in || !url_out || url_out_len == 0) return -1;
+
+    char stored_hash[128];
+    stored_hash[0] = '\0';
+    int result = load_protected_link(slug, stored_hash, sizeof(stored_hash), url_out, url_out_len);
+    if (result == 0 && !verify_password(password_in, stored_hash)) result = -4;
+    if (result == 0) opportunistic_password_rehash(slug, stored_hash, password_in);
+    else url_out[0] = '\0';
+    OPENSSL_cleanse(stored_hash, sizeof(stored_hash));
     return result;
 }
 
@@ -756,15 +765,6 @@ int record_visit_geo(const char *slug, const char *ip,
                      const char *device_type, const char *referrer_domain,
                      const char *country_code) {
     if (!slug || !slug[0]) return -1;
-
-    static const char insert_visit_sql[] =
-        "INSERT INTO visits (slug, ip, device_type, referrer_domain, country_code) VALUES (?, ?, ?, ?, ?);";
-    static const char update_clicks_sql[] =
-        "UPDATE links SET clicks_count = COALESCE(clicks_count, 0) + 1 WHERE slug = ?;";
-
-    sqlite3_stmt *visit_stmt = NULL;
-    sqlite3_stmt *clicks_stmt = NULL;
-    if (sqlite3_prepare_v2(db, insert_visit_sql, -1, &visit_stmt, NULL) != SQLITE_OK) return -1;
 
     char ip_hash[ANALYTICS_HASH_LEN];
     const char *stored_ip = NULL;
@@ -775,23 +775,54 @@ int record_visit_geo(const char *slug, const char *ip,
     char safe_cc[4];
     sanitize_country_code(country_code, safe_cc, sizeof(safe_cc));
 
-    sqlite3_bind_text(visit_stmt, 1, slug, -1, SQLITE_TRANSIENT);
-    if (stored_ip) sqlite3_bind_text(visit_stmt, 2, stored_ip, -1, SQLITE_TRANSIENT);
-    else sqlite3_bind_null(visit_stmt, 2);
-    sqlite3_bind_text(visit_stmt, 3, dev, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(visit_stmt, 4, ref, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(visit_stmt, 5, safe_cc, -1, SQLITE_TRANSIENT);
+    DB_GUARD();
+    if (exec_sql("begin visit", "BEGIN IMMEDIATE;") != 0) return -1;
 
-    int rc = sqlite3_step(visit_stmt);
-    sqlite3_finalize(visit_stmt);
-    if (rc != SQLITE_DONE) return -1;
+    // The limit is enforced by the UPDATE itself, so two visitors can never both
+    // consume the last click of a limited link.
+    static const char claim_sql[] =
+        "UPDATE links SET clicks_count = COALESCE(clicks_count, 0) + 1 WHERE slug = ? "
+        "AND (COALESCE(max_clicks, 0) = 0 OR COALESCE(clicks_count, 0) < max_clicks);";
+    static const char insert_visit_sql[] =
+        "INSERT INTO visits (slug, ip, device_type, referrer_domain, country_code) VALUES (?, ?, ?, ?, ?);";
 
-    if (sqlite3_prepare_v2(db, update_clicks_sql, -1, &clicks_stmt, NULL) == SQLITE_OK) {
-        sqlite3_bind_text(clicks_stmt, 1, slug, -1, SQLITE_TRANSIENT);
-        (void)sqlite3_step(clicks_stmt);
-        sqlite3_finalize(clicks_stmt);
+    int result = -1;
+    sqlite3_stmt *claim_stmt = NULL;
+    sqlite3_stmt *visit_stmt = NULL;
+    if (sqlite3_prepare_v2(db, claim_sql, -1, &claim_stmt, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, insert_visit_sql, -1, &visit_stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(claim_stmt, 1, slug, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(claim_stmt) == SQLITE_DONE) {
+            if (sqlite3_changes(db) != 1) {
+                result = -3;
+            } else {
+                sqlite3_bind_text(visit_stmt, 1, slug, -1, SQLITE_TRANSIENT);
+                if (stored_ip) sqlite3_bind_text(visit_stmt, 2, stored_ip, -1, SQLITE_TRANSIENT);
+                else sqlite3_bind_null(visit_stmt, 2);
+                sqlite3_bind_text(visit_stmt, 3, dev, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(visit_stmt, 4, ref, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(visit_stmt, 5, safe_cc, -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(visit_stmt) == SQLITE_DONE) result = 0;
+            }
+        }
     }
-    return 0;
+    sqlite3_finalize(claim_stmt);
+    sqlite3_finalize(visit_stmt);
+    if (result == 0 && exec_sql("commit visit", "COMMIT;") == 0) return 0;
+    exec_sql("rollback visit", "ROLLBACK;");
+    return result == 0 ? -1 : result;
+}
+
+int is_click_limited_link(const char *slug) {
+    if (!slug || !slug[0]) return 1;
+    DB_GUARD();
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT COALESCE(max_clicks, 0) FROM links WHERE slug = ?;",
+                           -1, &stmt, NULL) != SQLITE_OK) return 1;
+    sqlite3_bind_text(stmt, 1, slug, -1, SQLITE_TRANSIENT);
+    int limited = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int(stmt, 0) > 0 : 1;
+    sqlite3_finalize(stmt);
+    return limited;
 }
 
 int record_visit_ex(const char *slug, const char *ip,
@@ -804,6 +835,7 @@ int record_visit(const char *slug, const char *ip) {
 }
 
 int get_stats(const char *slug, int *total_visits, int *unique_visits) {
+    DB_GUARD();
     if (!slug || !total_visits || !unique_visits) return -1;
     *total_visits = 0;
     *unique_visits = 0;
@@ -830,6 +862,7 @@ int get_stats(const char *slug, int *total_visits, int *unique_visits) {
 }
 
 char *get_detailed_stats_json(const char *slug) {
+    DB_GUARD();
     if (!slug || !slug[0]) return NULL;
 
     static const char meta_sql[] =
@@ -1050,6 +1083,7 @@ int is_forward_query_link(const char *slug) {
 }
 
 char *export_slug_analytics_csv(const char *slug) {
+    DB_GUARD();
     if (!slug || !slug[0]) return NULL;
 
     static const char check_sql[] = "SELECT 1 FROM links WHERE slug = ?;";
@@ -1118,6 +1152,7 @@ char *export_slug_analytics_csv(const char *slug) {
 }
 
 char *get_link_inspect_json(const char *slug) {
+    DB_GUARD();
     if (!slug || !slug[0]) return NULL;
 
     static const char sql[] =
@@ -1228,6 +1263,7 @@ char *get_link_inspect_json(const char *slug) {
 }
 
 char *get_bio_collection_json(const char *profile) {
+    DB_GUARD();
     if (!profile || !is_valid_slug(profile, 24U)) return NULL;
 
     char tag_query[32];
@@ -1305,6 +1341,7 @@ static void sanitize_vcard_text(const char *input, char *output, size_t output_l
 }
 
 char *get_bio_vcard(const char *profile, const char *base_url) {
+    DB_GUARD();
     if (!profile || !is_valid_slug(profile, 24U)) return NULL;
     const char *safe_base = (base_url && base_url[0]) ? base_url : "https://c.micutu.com";
 
@@ -1370,6 +1407,7 @@ char *get_bio_vcard(const char *profile, const char *base_url) {
 }
 
 char *get_public_trends_json(void) {
+    DB_GUARD();
     cJSON *root = cJSON_CreateObject();
     if (!root) return NULL;
 
@@ -1488,6 +1526,7 @@ char *get_public_trends_json(void) {
 static void query_db_metrics(int *total_links, int *active_links, int *expired_links,
                              int *disabled_links, int *total_visits, int *unique_visitors,
                              int *active_tokens, int *audit_events, long *db_bytes) {
+    DB_GUARD();
     *total_links = *active_links = *expired_links = *disabled_links = 0;
     *total_visits = *unique_visitors = *active_tokens = *audit_events = 0;
     *db_bytes = 0;
@@ -1637,6 +1676,7 @@ int check_rate_limit(const char *ip, int max_requests_per_min) {
 }
 
 int delete_link(const char *slug) {
+    DB_GUARD();
     if (!slug || exec_sql("begin link deletion", "BEGIN IMMEDIATE;") != 0) return -1;
 
     sqlite3_stmt *visits_statement = NULL;
@@ -1660,6 +1700,7 @@ cleanup:
 }
 
 int bulk_admin_action(const char *action, const char *const *slugs, int slug_count) {
+    DB_GUARD();
     if (!action || !slugs || slug_count < 1 || slug_count > 50) return -1;
 
     int is_delete = strcmp(action, "delete") == 0;
@@ -1721,6 +1762,7 @@ int bulk_admin_action(const char *action, const char *const *slugs, int slug_cou
 }
 
 int cleanup_expired_links(void) {
+    DB_GUARD();
     if (exec_sql("begin expiration cleanup", "BEGIN IMMEDIATE;") != 0) return -1;
 
     static const char delete_visits_sql[] =
@@ -1743,6 +1785,7 @@ int cleanup_expired_links(void) {
 }
 
 int cleanup_old_analytics(int retention_days) {
+    DB_GUARD();
     if (retention_days < 1 || retention_days > 3650) return -1;
 
     static const char sql[] =
@@ -1757,6 +1800,7 @@ int cleanup_old_analytics(int retention_days) {
 }
 
 char *run_db_maintenance_json(void) {
+    DB_GUARD();
     int expired_purged = cleanup_expired_links();
     if (expired_purged < 0) expired_purged = 0;
 
@@ -1802,6 +1846,7 @@ char *run_db_maintenance_json(void) {
 
 int create_api_token(const char *name, int ttl_days,
                      char *raw_token_out, size_t raw_token_len) {
+    DB_GUARD();
     if (!name || !name[0] || ttl_days < 0 || !raw_token_out || raw_token_len < 42U) return -1;
 
     char prefix[16];
@@ -1834,6 +1879,7 @@ int create_api_token(const char *name, int ttl_days,
 }
 
 int verify_creator_token(const char *raw_token, char *token_name_out, size_t name_len) {
+    DB_GUARD();
     if (!raw_token || strncmp(raw_token, "csh_", 4U) != 0) return 0;
 
     char token_hash[65];
@@ -1871,6 +1917,7 @@ int verify_creator_token(const char *raw_token, char *token_name_out, size_t nam
 }
 
 char *list_api_tokens_json(void) {
+    DB_GUARD();
     static const char sql[] =
         "SELECT id, name, token_prefix, created_at, expires_at, last_used_at, usage_count, is_active "
         "FROM api_tokens ORDER BY created_at DESC LIMIT 100;";
@@ -1911,6 +1958,7 @@ char *list_api_tokens_json(void) {
 }
 
 int revoke_api_token(int token_id) {
+    DB_GUARD();
     if (token_id < 1) return -1;
     static const char sql[] = "DELETE FROM api_tokens WHERE id = ?;";
     sqlite3_stmt *stmt = NULL;
@@ -1924,6 +1972,7 @@ int revoke_api_token(int token_id) {
 
 int record_audit_event(const char *event_type, const char *actor,
                        const char *target, const char *ip, const char *details) {
+    DB_GUARD();
     if (!event_type || !actor) return -1;
 
     static const char sql[] =
@@ -1952,6 +2001,7 @@ int record_audit_event(const char *event_type, const char *actor,
 }
 
 char *get_audit_logs_json(int limit) {
+    DB_GUARD();
     if (limit < 1 || limit > 500) limit = 100;
     static const char sql[] =
         "SELECT id, event_type, actor, target, details, created_at "
@@ -1993,6 +2043,7 @@ char *get_audit_logs_json(int limit) {
 
 char *query_admin_links_json(const char *search, const char *tag,
                              const char *status_filter, int limit, int offset) {
+    DB_GUARD();
     if (limit < 1 || limit > 1000) limit = 1000;
     if (offset < 0) offset = 0;
 
@@ -2110,6 +2161,7 @@ char *get_all_links_json(void) {
 }
 
 char *export_links_csv(void) {
+    DB_GUARD();
     static const char sql[] =
         "SELECT l.slug, l.url, COALESCE(l.title, ''), COALESCE(l.tags, ''), "
         "l.created_at, COALESCE(l.expires_at, ''), "
@@ -2210,6 +2262,7 @@ char *export_links_backup_json(void) {
 
 int import_links_backup_json(const cJSON *root, const char *base_url,
                              int *restored_out, int *skipped_out) {
+    DB_GUARD();
     if (restored_out) *restored_out = 0;
     if (skipped_out) *skipped_out = 0;
     if (!root) return -1;
@@ -2304,6 +2357,7 @@ int import_links_backup_json(const cJSON *root, const char *base_url,
 }
 
 int add_domain_blacklist(const char *pattern, const char *reason) {
+    DB_GUARD();
     if (!pattern || !pattern[0]) return -1;
 
     size_t len = strlen(pattern);
@@ -2332,6 +2386,7 @@ int add_domain_blacklist(const char *pattern, const char *reason) {
 }
 
 int remove_domain_blacklist(const char *pattern) {
+    DB_GUARD();
     if (!pattern || !pattern[0]) return -1;
 
     char p_clean[132];
@@ -2354,6 +2409,7 @@ int remove_domain_blacklist(const char *pattern) {
 }
 
 int is_domain_blacklisted(const char *url_or_domain) {
+    DB_GUARD();
     if (!url_or_domain || !url_or_domain[0]) return 0;
 
     // Anything that looks like a URL goes through the same case-insensitive parser
@@ -2387,6 +2443,7 @@ int is_domain_blacklisted(const char *url_or_domain) {
 }
 
 char *get_domain_blacklist_json(void) {
+    DB_GUARD();
     static const char sql[] =
         "SELECT id, pattern, COALESCE(reason, ''), created_at FROM domain_blacklist "
         "ORDER BY created_at DESC LIMIT 500;";

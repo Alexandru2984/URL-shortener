@@ -225,6 +225,9 @@ int main(void) {
         CHECK(strstr(resp, "https://example.test/landing") != NULL);
         CHECK(send_http_request(port, "GET", "/e2e-slug+", NULL, NULL, resp, sizeof(resp)) == 200);
 
+        // Regression: HEAD must neither burn a one-click link nor reveal its destination
+        CHECK(send_http_request(port, "HEAD", "/e2e-slug", NULL, NULL, resp, sizeof(resp)) == 200);
+        CHECK(strstr(resp, "Location:") == NULL);
         CHECK(send_http_request(port, "GET", "/e2e-slug", NULL, NULL, resp, sizeof(resp)) == 302);
         CHECK(strstr(resp, "Location: https://example.test/landing") != NULL);
 

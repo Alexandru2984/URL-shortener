@@ -1,4 +1,5 @@
 #include "db.h"
+#include <pthread.h>
 #include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,16 @@ static void cleanup_test_files(const char *directory) {
     snprintf(path, sizeof(path), "%s/logs", directory);
     rmdir(path);
     rmdir(directory);
+}
+
+// Several visitors race for a limited link while the cleanup job opens its own transactions.
+static void *race_clicks(void *arg) {
+    int *won = arg;
+    for (int i = 0; i < 40; i++) {
+        if (record_visit("race-link", "203.0.113.9") == 0) (*won)++;
+        if (i % 8 == 0 && cleanup_expired_links() < 0) *won += 1000;
+    }
+    return NULL;
 }
 
 int main(void) {
@@ -124,6 +135,17 @@ int main(void) {
     CHECK(get_link("burn-once", target, sizeof(target), &requires_password) == 0);
     CHECK(record_visit_geo("burn-once", "203.0.113.5", "desktop", "direct", "RO") == 0);
     CHECK(get_link("burn-once", target, sizeof(target), &requires_password) == -3);
+
+    // Regression: click limits are atomic and transactions from different threads never interleave
+    struct link_options race_opts = { .max_clicks = 25, .redirect_code = 302 };
+    CHECK(insert_link_ex("race-link", "https://example.test/race", &race_opts) == 0);
+    pthread_t racers[4];
+    int wins[4] = {0};
+    for (int i = 0; i < 4; i++) CHECK(pthread_create(&racers[i], NULL, race_clicks, &wins[i]) == 0);
+    for (int i = 0; i < 4; i++) CHECK(pthread_join(racers[i], NULL) == 0);
+    CHECK(wins[0] + wins[1] + wins[2] + wins[3] == 25);
+    CHECK(get_stats("race-link", &total, &unique) == 0 && total == 25);
+    CHECK(record_visit("burn-missing", "203.0.113.9") == -3);
 
     struct link_options sched_opts = {
         .activates_in_hours = 24,
