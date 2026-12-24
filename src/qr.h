@@ -10,9 +10,12 @@
 enum qr_ecc { QR_ECC_L, QR_ECC_M, QR_ECC_Q, QR_ECC_H };
 enum qr_shape { QR_SHAPE_SQUARE, QR_SHAPE_DOTS, QR_SHAPE_ROUNDED };
 
+// QR_DARK_PATTERN marks dark modules of the fixed patterns that scanners search for.
+enum qr_module { QR_LIGHT, QR_DARK, QR_DARK_PATTERN };
+
 struct qr_code {
     int size;
-    uint8_t modules[QR_MAX_SIZE][QR_MAX_SIZE];
+    uint8_t modules[QR_MAX_SIZE][QR_MAX_SIZE]; // enum qr_module
 };
 
 struct qr_style {

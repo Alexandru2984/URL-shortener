@@ -27,7 +27,7 @@
     if (link.has_password) notes.push('password');
     if (link.max_clicks) notes.push('limit ' + link.max_clicks);
     if (link.mobile_url || link.alt_url || link.geo_url) notes.push('routing');
-    if (link.created_by) notes.push('by ' + link.created_by);
+    if (link.created_by && link.created_by !== 'admin') notes.push('by ' + link.created_by);
     if (link.tags) notes.push(link.tags.split(',').map((tag) => '#' + tag).join(' '));
     return el('td', {}, notes.join(', '), link.open_reports ? el('strong', { class: 'bad' }, ' ' + link.open_reports + (link.open_reports === 1 ? ' report' : ' reports')) : null);
   }

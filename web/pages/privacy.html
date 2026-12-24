@@ -17,7 +17,7 @@
 <h2>Limits and abuse</h2>
 <p>To slow down abuse, the server counts recent requests in memory. These counters disappear within a day and are never written to disk. Security events, such as a failed login, are kept in a log for up to one year, with the same kind of code instead of the address.</p>
 <h2>The servers in front</h2>
-<p>Requests pass through Cloudflare and a web server before they reach this application. Both see the address of the visitor, as any website does, and the web server keeps short access logs for security.</p>
+<p>Requests pass through Cloudflare and a web server before they reach this application. Both see the address of the visitor, as any website does, and the web server keeps access logs for about two weeks, for security.</p>
 <h2>Cookies</h2>
 <p>This application sets no cookies. Cloudflare may set one to tell people from bots.</p>
 </article>

@@ -282,8 +282,10 @@ static int send_asset(struct MHD_Connection *connection, const char *name) {
     const char *known = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "If-None-Match");
     struct http_reply reply = {
         .etag = etag, .content_type = content_type_for(name),
-        // A versioned address never changes content, so browsers may keep it for good.
-        .cache_control = version && strcmp(version, asset->version) == 0
+        // Content at these addresses never changes, so browsers may keep it for good.
+        // Fonts are linked from the stylesheet without a version: rename the file to replace one.
+        .cache_control = strncmp(name, "fonts/", 6) == 0 ||
+                         (version && strcmp(version, asset->version) == 0)
                              ? "public, max-age=31536000, immutable" : "no-cache"
     };
     if (known && strstr(known, asset->version)) return http_send(connection, MHD_HTTP_NOT_MODIFIED, &reply);

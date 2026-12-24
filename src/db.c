@@ -21,14 +21,14 @@ static const char *analytics_hmac_key = NULL;
 #define ANALYTICS_HASH_PREFIX "hmac-sha256:v1:"
 #define ANALYTICS_HASH_LEN 80U
 
-sqlite3_mutex *db_guard_acquire(void) {
-    sqlite3_mutex *mutex = db ? sqlite3_db_mutex(db) : NULL;
-    sqlite3_mutex_enter(mutex);
-    return mutex;
+struct db_guard db_guard_acquire(void) {
+    struct db_guard guard = { .mutex = db ? sqlite3_db_mutex(db) : NULL };
+    sqlite3_mutex_enter(guard.mutex);
+    return guard;
 }
 
-void db_guard_release(sqlite3_mutex *const *mutex) {
-    sqlite3_mutex_leave(*mutex);
+void db_guard_release(const struct db_guard *guard) {
+    sqlite3_mutex_leave(guard->mutex);
 }
 
 int hash_visitor_ip(const char *ip, char *hash_out, size_t hash_out_len) {

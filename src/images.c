@@ -136,7 +136,7 @@ static int parse_image_name(const char *name, char slug[MAX_SLUG_LEN], int *is_p
     return is_valid_slug(slug, MAX_SLUG_LENGTH) ? 0 : -1;
 }
 
-static int draw_wrapped(struct png_image *image, int x, int y, int height, int width, int max_lines,
+static int draw_wrapped(const struct png_image *image, int x, int y, int height, int width, int max_lines,
                         const char *text, const uint8_t color[3]) {
     for (int line = 0; line < max_lines && *text; line++) {
         char buf[512];

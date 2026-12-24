@@ -284,7 +284,12 @@ int qr_encode(const char *text, enum qr_ecc ecc, struct qr_code *out) {
         int penalty = compute_penalty(&candidate);
         if (best < 0 || penalty < best) {
             best = penalty;
-            memcpy(out->modules, candidate.dark, sizeof(out->modules));
+            for (int y = 0; y < base.size; y++) {
+                for (int x = 0; x < base.size; x++) {
+                    out->modules[y][x] = !candidate.dark[y][x] ? QR_LIGHT
+                                         : candidate.fixed[y][x] ? QR_DARK_PATTERN : QR_DARK;
+                }
+            }
         }
     }
     out->size = base.size;
@@ -299,10 +304,6 @@ static int parse_hex_color(const char *color, uint8_t rgb[3]) {
     rgb[1] = (uint8_t)(value >> 8U);
     rgb[2] = (uint8_t)value;
     return 0;
-}
-
-static int in_finder(const struct qr_code *qr, int x, int y) {
-    return (y < 7 && (x < 7 || x >= qr->size - 7)) || (y >= qr->size - 7 && x < 7);
 }
 
 static int dark_at(const struct qr_code *qr, int x, int y) {
@@ -333,10 +334,11 @@ char *qr_render_svg(const struct qr_code *qr, const struct qr_style *style) {
             if (!qr->modules[y][x]) continue;
             int px = x + border;
             int py = y + border;
-            // Finder patterns stay solid in every style so scanners lock on reliably.
-            if (style->shape == QR_SHAPE_DOTS && !in_finder(qr, x, y)) {
+            // Finder, alignment, timing and format modules stay solid in every style:
+            // decoders miss the symbol when these are broken into dots.
+            if (style->shape == QR_SHAPE_DOTS && qr->modules[y][x] == QR_DARK) {
                 strbuf_printf(&svg, "M%d.05,%d.5a.45.45 0 1 0 .9 0a.45.45 0 1 0-.9 0z", px, py);
-            } else if (style->shape == QR_SHAPE_ROUNDED && !in_finder(qr, x, y)) {
+            } else if (style->shape == QR_SHAPE_ROUNDED && qr->modules[y][x] == QR_DARK) {
                 int up = dark_at(qr, x, y - 1), down = dark_at(qr, x, y + 1);
                 int left = dark_at(qr, x - 1, y), right = dark_at(qr, x + 1, y);
                 strbuf_printf(&svg, "M%d.5,%d", px, py);

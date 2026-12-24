@@ -20,11 +20,11 @@ void png_image_free(struct png_image *image) {
     image->rgb = NULL;
 }
 
-static uint8_t *pixel_at(struct png_image *image, int x, int y) {
+static uint8_t *pixel_at(const struct png_image *image, int x, int y) {
     return image->rgb + ((size_t)y * (size_t)image->width + (size_t)x) * 3U;
 }
 
-void png_fill_rect(struct png_image *image, int x, int y, int w, int h, const uint8_t color[3]) {
+void png_fill_rect(const struct png_image *image, int x, int y, int w, int h, const uint8_t color[3]) {
     int x_end = x + w > image->width ? image->width : x + w;
     int y_end = y + h > image->height ? image->height : y + h;
     for (int py = y < 0 ? 0 : y; py < y_end; py++) {
@@ -32,7 +32,7 @@ void png_fill_rect(struct png_image *image, int x, int y, int w, int h, const ui
     }
 }
 
-void png_fill_circle(struct png_image *image, int cx, int cy, int radius, const uint8_t color[3]) {
+void png_fill_circle(const struct png_image *image, int cx, int cy, int radius, const uint8_t color[3]) {
     for (int dy = -radius; dy <= radius; dy++) {
         for (int dx = -radius; dx <= radius; dx++) {
             int x = cx + dx;
@@ -88,7 +88,7 @@ static int coverage_at(const struct glyph *g, int x, int y) {
     return index % 2U ? pair & 0x0fU : pair >> 4U;
 }
 
-static void draw_glyph(struct png_image *image, const struct glyph *g, int x, int y,
+static void draw_glyph(const struct png_image *image, const struct glyph *g, int x, int y,
                        int pixel_height, const uint8_t color[3]) {
     int out_w = scaled(g->width, pixel_height) + 1;
     int origin = x + scaled(g->left, pixel_height);
@@ -118,7 +118,7 @@ static void draw_glyph(struct png_image *image, const struct glyph *g, int x, in
     }
 }
 
-int png_draw_text(struct png_image *image, int x, int y, int pixel_height, int max_width,
+int png_draw_text(const struct png_image *image, int x, int y, int pixel_height, int max_width,
                   const char *text, const uint8_t color[3]) {
     int limit = x + max_width;
     int fits = png_text_width(text, pixel_height) <= max_width;

@@ -104,7 +104,7 @@
     const tiles = [['Visits, all time', number.format(data.total_visits)], ['Unique visitors', number.format(data.unique_visitors)], ['Visits, last ' + days + ' days', number.format(range)]];
     tiles.push(data.remaining_clicks === null ? ['State', states[data.status] || data.status] : ['Clicks left', number.format(data.remaining_clicks)]);
     byId('tiles').replaceChildren(...tiles.map(([name, value]) => el('div', {}, el('dt', {}, name), el('dd', {}, value))));
-    byId('summary').textContent = [data.title, data.target_domain ? 'Goes to ' + data.target_domain : data.has_password ? 'Password required' : '', 'created ' + App.formatTime(data.created_at)].filter(Boolean).join(', ');
+    byId('summary').textContent = [data.title, data.target_domain ? 'Goes to ' + data.target_domain : data.has_password ? 'Password required' : '', 'Created ' + App.formatTime(data.created_at)].filter(Boolean).join('. ');
     drawDaily(data);
     drawWeek(data);
     drawRanking('referrers', data.referrers.map((row) => [row.domain === 'direct' ? 'Direct or unknown' : row.domain, row.visits]));
