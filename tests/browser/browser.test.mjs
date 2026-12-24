@@ -302,6 +302,8 @@ describe('public instance', { concurrency: 3 }, () => {
     await page.click('#submit');
     await page.waitForSelector('.ticket-result');
     assert.match(await page.innerText('.ticket-result'), /linkul tău scurt/i);
+    // The navigation at the bottom must not cover the new link.
+    await page.waitForFunction(() => document.querySelector('.ticket-result').getBoundingClientRect().bottom <= document.querySelector('.nav').getBoundingClientRect().top);
     const slug = (await page.getAttribute('.result-link', 'href')).split('/').pop();
     for (let i = 0; i < 2; i++) await fetch(`${server.base}/${slug}`, { redirect: 'manual' });
 

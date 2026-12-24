@@ -316,6 +316,7 @@ td input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accen
   .nav svg { display: block; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
   .top { padding-block: 6px; }
   .toast { bottom: calc(82px + env(safe-area-inset-bottom)); }
+  .ticket-result { scroll-margin-bottom: calc(82px + env(safe-area-inset-bottom)); }
 }
 @media (max-width: 760px) {
   .ticket { grid-template-columns: minmax(0, 1fr); }
@@ -344,6 +345,9 @@ td input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accen
   .switch button { flex: 1; padding-inline: 10px; }
   .button-row .button { flex: 1 1 auto; }
   .week { gap: 1px; }
+}
+@media (max-width: 340px) {
+  .nav a { font-size: .75rem; letter-spacing: -.02em; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
