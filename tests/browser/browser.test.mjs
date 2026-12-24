@@ -338,6 +338,26 @@ describe('public instance', { concurrency: 3 }, () => {
     assert.equal(await reader.textContent('#noteBody'), 'cod: 1234');
   }, { locale: 'ro-RO' }));
 
+  test('a reported link warns first and can still be opened', () => inBrowser(server.base, async (open) => {
+    const page = await open('/');
+    await page.fill('#url', 'https://example.test/reported');
+    await page.click('#submit');
+    await page.waitForSelector('.ticket-result');
+    const href = await page.getAttribute('.result-link', 'href');
+    const path = href.replace(server.base, '');
+    const inspect = await open(path + '+');
+    await inspect.click('#reportOpen');
+    await inspect.click('#reportForm [type=submit]');
+    await inspect.waitForFunction(() => document.querySelector('#reportOpen').disabled);
+    const visitor = await open(path + '?direct=1');
+    assert.match(await visitor.innerText('main'), /someone reported this link/i);
+    const [answer] = await Promise.all([
+      visitor.waitForResponse((reply) => reply.url().endsWith(path + '?direct=1')),
+visitor.click('main a.button', { noWaitAfter: true }),
+    ]);
+    assert.equal(answer.status(), 302);
+  }));
+
   test('QR codes can be scanned', () => inBrowser(server.base, async (open) => {
     const page = await open('/qr-code-generator');
     await page.fill('#qrLink', 'https://example.org/spring');

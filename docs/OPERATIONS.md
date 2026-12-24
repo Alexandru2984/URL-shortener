@@ -40,10 +40,20 @@ template on the next release migration.
 ### Public creation
 
 `PUBLIC_SHORTEN=1` lets anyone create links and notes. Each request needs a solved
-proof-of-work challenge. Limits: 20 creations a minute and 100 a day per client (IPv6 clients
-count per /64), 1000 an hour for the site. Anonymous links end within a year and cannot use
-routing or tags. Visitors can report a link; the reports are in the admin page, and a link
-disabled there cannot be switched on again by its owner.
+proof-of-work challenge. Limits: 20 creations a minute and 50 a day per client (IPv6 clients
+count per /64), 300 an hour for the site. Anonymous links end within a year and cannot use
+routing or tags.
+
+Visitors can report a link. The reports are in the admin page, and nothing is sent to the
+operator, so look there regularly or watch `shortener_open_reports` on `/metrics`. Until a
+report is dismissed, an anonymous link behaves as follows:
+
+- one or two open reports: visitors see the destination and a warning first;
+- three, from different networks: the link is closed;
+- links created with a token are not affected, because anyone can send reports.
+
+A link disabled from the admin page cannot be switched on again by its owner. To stop anonymous
+creation, set `PUBLIC_SHORTEN=0` and restart the service; existing links keep working.
 
 A public shortener attracts phishing. Before enabling it, decide who reads the reports, and
 consider a dedicated domain: blocklists can affect the parent domain. Anonymous links cannot

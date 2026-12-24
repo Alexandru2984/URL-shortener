@@ -455,6 +455,76 @@ static void test_romanian_pages(void) {
           has("invalid or reserved"));
 }
 
+static int report_from(const char *slug, const char *ip) {
+    char body[96];
+    snprintf(body, sizeof(body), "{\"slug\":\"%s\",\"reason\":\"phishing\"}", slug);
+    return request("POST", "/api/report", ip, NULL, body);
+}
+
+static void test_reported_public_links(void) {
+    const char *ip = "198.51.100.95";
+    char body[1024];
+    char path[64];
+    char slug[40];
+    char locked[40];
+    g_public_shorten = 1;
+    with_proof("{\"url\":\"https://example.test/reported\"", body, sizeof(body));
+    CHECK(request("POST", "/shorten", ip, NULL, body) == 201);
+    json_field(resp, "slug", slug, sizeof(slug));
+    with_proof("{\"url\":\"https://example.test/locked\",\"password\":\"pw\"", body, sizeof(body));
+    CHECK(request("POST", "/shorten", ip, NULL, body) == 201);
+    json_field(resp, "slug", locked, sizeof(locked));
+    g_public_shorten = 0;
+
+    snprintf(path, sizeof(path), "/%s", slug);
+    CHECK(request("GET", path, ip, NULL, NULL) == 302);
+
+    // One report: the destination and a warning come first, and one network counts once.
+    CHECK(report_from(slug, "203.0.113.1") == 201 && report_from(slug, "203.0.113.1") == 201);
+    CHECK(public_link_reports(slug) == 1);
+    char metric[48];
+    snprintf(metric, sizeof(metric), "\nshortener_open_reports %d\n", open_reports_count());
+    CHECK(open_reports_count() > 0 && request("GET", "/metrics", ip, "X-API-Key: " ADMIN_KEY, NULL) == 200 && has(metric));
+    CHECK(request("GET", path, ip, NULL, NULL) == 200 && has("Someone reported this link") && has("Continue anyway"));
+    snprintf(path, sizeof(path), "/%s?direct=1", slug);
+    CHECK(request("GET", path, ip, "Sec-Fetch-Site: same-origin", NULL) == 302);
+    // Sharing the confirmed address does not skip the warning.
+    CHECK(request("GET", path, ip, "Sec-Fetch-Site: cross-site", NULL) == 200 && has("Someone reported this link"));
+    CHECK(request("GET", path, ip, "Sec-Fetch-Site: none", NULL) == 200);
+
+    // Three networks: closed for everyone, also behind a password.
+    CHECK(report_from(slug, "203.0.113.2") == 201 && report_from(slug, "203.0.113.3") == 201);
+    CHECK(request("GET", path, ip, "Sec-Fetch-Site: same-origin", NULL) == 403 && has("This link is paused") && !has("example.test/reported"));
+    for (int i = 1; i <= 3; i++) {
+        char reporter[24];
+        snprintf(reporter, sizeof(reporter), "203.0.113.%d", i);
+        CHECK(report_from(locked, reporter) == 201);
+    }
+    snprintf(path, sizeof(path), "/unlock/%s", locked);
+    CHECK(request("POST", path, ip, NULL, "{\"password\":\"pw\"}") == 403 && !has("example.test/locked"));
+
+    // Once the operator dismisses the reports the link works again.
+    CHECK(request("GET", "/api/admin/reports", ip, "X-API-Key: " ADMIN_KEY, NULL) == 200);
+    cJSON *list = cJSON_Parse(find_http_body(resp));
+    const cJSON *item = NULL;
+    cJSON_ArrayForEach(item, list) {
+        const char *reported = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "slug"));
+        if (reported && strcmp(reported, slug) == 0) CHECK(report_resolve(cJSON_GetObjectItemCaseSensitive(item, "id")->valueint, 0) == 0);
+    }
+    cJSON_Delete(list);
+    snprintf(path, sizeof(path), "/%s", slug);
+    CHECK(request("GET", path, ip, NULL, NULL) == 302);
+
+    // Links made with a token are only listed for the operator.
+    CHECK(request("POST", "/shorten", ip, "X-API-Key: " ADMIN_KEY, "{\"url\":\"https://example.test/mine\",\"custom_slug\":\"trusted\"}") == 201);
+    for (int i = 1; i <= 3; i++) {
+        char reporter[24];
+        snprintf(reporter, sizeof(reporter), "203.0.113.%d", 10 + i);
+        CHECK(report_from("trusted", reporter) == 201);
+    }
+    CHECK(public_link_reports("trusted") == 0 && request("GET", "/trusted", ip, NULL, NULL) == 302);
+}
+
 int main(void) {
     struct test_server server;
     test_translations_complete();
@@ -469,6 +539,7 @@ int main(void) {
         test_pages();
         test_misc_api();
         test_romanian_pages();
+        test_reported_public_links();
     }
     test_server_stop(&server);
     if (failures != 0) return 1;

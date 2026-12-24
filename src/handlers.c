@@ -45,8 +45,10 @@ static long get_uptime_seconds(void) {
 
 #define CREATE_RATE_LIMIT 20
 // Anonymous creation, when enabled, is limited per client and for the whole site.
-#define PUBLIC_DAILY_LIMIT 100
-#define PUBLIC_SITE_HOURLY_LIMIT 1000
+#define PUBLIC_DAILY_LIMIT 50
+#define PUBLIC_SITE_HOURLY_LIMIT 300
+// Reports from this many networks close an anonymous link until the operator decides.
+#define REPORTS_TO_PAUSE 3
 #define REPORT_HOURLY_LIMIT 10
 #define CHECK_RATE_LIMIT 60
 #define UNLOCK_RATE_LIMIT 5
@@ -553,6 +555,9 @@ static int handle_unlock(struct MHD_Connection *connection, const char *client_i
     }
     if (is_blocked_destination(slug, target_url)) {
         return send_error(connection, MHD_HTTP_FORBIDDEN, "This destination has been blocked");
+    }
+    if (public_link_reports(slug) >= REPORTS_TO_PAUSE) {
+        return send_error(connection, MHD_HTTP_FORBIDDEN, "This link was reported and is closed until the operator has looked at it");
     }
 
     // Claim the click before revealing the destination so max_clicks cannot be raced
@@ -1090,6 +1095,14 @@ static int handle_api_get(struct MHD_Connection *connection, const char *url, co
     return send_error(connection, MHD_HTTP_NOT_FOUND, "Endpoint not found");
 }
 
+// "?direct=1" is added by the button on our own preview page. Browsers say where a request
+// comes from, so sharing an address that already contains it does not skip the page.
+static int is_confirmed_visit(struct MHD_Connection *connection) {
+    const char *direct = MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "direct");
+    const char *site = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "Sec-Fetch-Site");
+    return direct && strcmp(direct, "1") == 0 && (!site || strcmp(site, "same-origin") == 0);
+}
+
 static int handle_redirect(struct MHD_Connection *connection, const char *slug,
                            const char *client_ip, int is_head) {
     char target_url[MAX_URL_BUFFER];
@@ -1119,11 +1132,14 @@ static int handle_redirect(struct MHD_Connection *connection, const char *slug,
     if (is_blocked_destination(slug, target_url)) {
         return page_error(connection, MHD_HTTP_FORBIDDEN, "Destination blocked", "This link leads to a site that was flagged as unsafe.");
     }
+    int reports = public_link_reports(slug);
+    if (reports >= REPORTS_TO_PAUSE) {
+        return page_error(connection, MHD_HTTP_FORBIDDEN, "This link is paused", "Several people reported it. It stays closed until the operator has looked at it.");
+    }
     if (is_social_crawler(user_agent)) return page_link(connection, slug, client_ip, LINK_PAGE_PREVIEW);
 
     // The preview page shows the destination first; the visit counts once confirmed.
-    const char *direct = MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "direct");
-    if ((!direct || strcmp(direct, "1") != 0) && is_interstitial_link(slug)) {
+    if ((reports > 0 || is_interstitial_link(slug)) && !is_confirmed_visit(connection)) {
         return page_link(connection, slug, client_ip, LINK_PAGE_INTERSTITIAL);
     }
 

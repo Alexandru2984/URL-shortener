@@ -1662,10 +1662,13 @@ char *get_prometheus_metrics(long uptime_seconds) {
              "shortener_phishing_domains %zu\n"
              "# HELP shortener_phishing_list_timestamp_seconds When the phishing list was last updated.\n"
              "# TYPE shortener_phishing_list_timestamp_seconds gauge\n"
-             "shortener_phishing_list_timestamp_seconds %lld\n",
+             "shortener_phishing_list_timestamp_seconds %lld\n"
+             "# HELP shortener_open_reports Abuse reports waiting for the operator.\n"
+             "# TYPE shortener_open_reports gauge\n"
+             "shortener_open_reports %d\n",
              uptime_seconds, total_links, active_links, expired_links, disabled_links,
              total_visits, unique_visitors, active_tokens, audit_events, db_bytes,
-             threats_count(), (long long)threats_updated_at());
+             threats_count(), (long long)threats_updated_at(), open_reports_count());
     return buf;
 }
 

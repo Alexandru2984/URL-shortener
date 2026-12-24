@@ -47,7 +47,7 @@ error; uptime was wrong; social cards were SVG, which networks do not show.
 
 | Feature | Main risk | Control |
 | --- | --- | --- |
-| Public creation | Mass abuse | Off by default. Signed single-use challenge, limits per client and per site, one-year maximum, no routing or tags |
+| Public creation | Mass abuse | Off by default. Signed single-use challenge, limits per client and per site, one-year maximum, no routing or tags. Reported links warn first and close after three reports |
 | Management links | Token theft | 32 random characters, only the hash is stored, sent after `#` and in a header. An owner cannot enable a link that an operator disabled |
 | Secret notes | Server compromise, previews | Encrypted in the browser. Reading needs a `POST`, so opening the page does not use up the note |
 | Reports | Flooding | One open report per client and link, rate limited |
