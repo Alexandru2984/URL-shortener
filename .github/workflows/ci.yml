@@ -7,16 +7,46 @@ on:
 permissions:
   contents: read
 
+env:
+  PACKAGES: build-essential libmicrohttpd-dev libcjson-dev libsqlite3-dev libssl-dev zlib1g-dev
+
 jobs:
-  verify:
+  test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install --yes build-essential cppcheck libmicrohttpd-dev libcjson-dev libsqlite3-dev libssl-dev zlib1g-dev
-      - name: Build release binary
-        run: make
-      - name: Run unit, database, HTTP E2E tests and static analysis
-        run: make check
-      - name: Build AddressSanitizer and UBSan binary
-        run: make sanitize
+        run: sudo apt-get update && sudo apt-get install --yes $PACKAGES clang
+      - name: Build
+        run: make -j4 CC=${{ matrix.compiler }}
+      - name: Unit, database and HTTP tests
+        run: make -j4 CC=${{ matrix.compiler }} test
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install --yes $PACKAGES
+      - name: Tests under AddressSanitizer and UBSan
+        run: make -j4 test-sanitize
+
+  static-analysis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cppcheck
+        run: sudo apt-get update && sudo apt-get install --yes $PACKAGES cppcheck
+      - name: cppcheck
+        run: make lint
+      - name: Browser scripts
+        run: |
+          for file in web/js/*.js; do node --check "$file"; done
+          node tests/pow_worker.mjs
