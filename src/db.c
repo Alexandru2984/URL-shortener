@@ -2246,17 +2246,17 @@ int import_links_backup_json(const cJSON *root, const char *base_url,
         const char *slug = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "slug"));
         const char *url = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "url"));
         if (!slug || !is_valid_slug(slug, 31U) ||
-            !url || !is_safe_redirect_url(url, base_url, 2048U)) {
+            !url || !is_safe_redirect_url(url, base_url, 2048U) || is_domain_blacklisted(url)) {
             skipped++;
             continue;
         }
 
         const char *mobile_url = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "mobile_url"));
-        if (mobile_url && mobile_url[0] && !is_safe_redirect_url(mobile_url, base_url, 2048U)) {
+        if (mobile_url && mobile_url[0] && (!is_safe_redirect_url(mobile_url, base_url, 2048U) || is_domain_blacklisted(mobile_url))) {
             mobile_url = NULL;
         }
         const char *alt_url = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "alt_url"));
-        if (alt_url && alt_url[0] && !is_safe_redirect_url(alt_url, base_url, 2048U)) {
+        if (alt_url && alt_url[0] && (!is_safe_redirect_url(alt_url, base_url, 2048U) || is_domain_blacklisted(alt_url))) {
             alt_url = NULL;
         }
         const cJSON *aw_item = cJSON_GetObjectItemCaseSensitive(item, "alt_weight");
@@ -2356,14 +2356,14 @@ int remove_domain_blacklist(const char *pattern) {
 int is_domain_blacklisted(const char *url_or_domain) {
     if (!url_or_domain || !url_or_domain[0]) return 0;
 
+    // Anything that looks like a URL goes through the same case-insensitive parser
+    // as redirect validation. An unparsable URL is treated as blocked (fail closed).
     char host[256];
-    if (strncmp(url_or_domain, "http://", 7) == 0 || strncmp(url_or_domain, "https://", 8) == 0) {
-        if (!extract_url_hostname(url_or_domain, host, sizeof(host))) {
-            return 0;
-        }
+    if (strstr(url_or_domain, "://")) {
+        if (!extract_url_hostname(url_or_domain, host, sizeof(host))) return 1;
     } else {
         size_t len = strlen(url_or_domain);
-        if (len >= sizeof(host)) return 0;
+        if (len >= sizeof(host)) return 1;
         for (size_t i = 0; i < len; i++) {
             host[i] = (char)tolower((unsigned char)url_or_domain[i]);
         }
@@ -2372,7 +2372,7 @@ int is_domain_blacklisted(const char *url_or_domain) {
 
     static const char sql[] = "SELECT pattern FROM domain_blacklist;";
     sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) return 0;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) return 1;
 
     int matched = 0;
     while (sqlite3_step(stmt) == SQLITE_ROW) {

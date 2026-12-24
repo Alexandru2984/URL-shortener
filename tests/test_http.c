@@ -314,6 +314,11 @@ int main(void) {
         CHECK(send_http_request(port, "POST", "/shorten", admin_key,
                                 "{\"url\":\"https://malware-e2e.test/exploit\"}", resp, sizeof(resp)) == 400);
 
+        CHECK(send_http_request(port, "POST", "/shorten", admin_key,
+                                "{\"url\":\"HTTPS://Malware-E2E.test/exploit\"}", resp, sizeof(resp)) == 400);
+        CHECK(send_http_request(port, "PUT", "/api/admin/links/preview-me", admin_key,
+                                "{\"url\":\"HTTPS://malware-e2e.test/swap\"}", resp, sizeof(resp)) == 400);
+
         // Unblock domain
         CHECK(send_http_request(port, "DELETE", "/api/admin/blacklist/malware-e2e.test", admin_key, NULL, resp, sizeof(resp)) == 200);
 

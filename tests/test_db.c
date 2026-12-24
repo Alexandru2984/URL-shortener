@@ -311,6 +311,15 @@ int main(void) {
     CHECK(is_domain_blacklisted("https://malicious.test/login") == 1);
     CHECK(is_domain_blacklisted("https://sub.sketchy.xyz/promo") == 1);
     CHECK(is_domain_blacklisted("https://safe.example.com") == 0);
+    // Regression: scheme/host case must not bypass the blacklist, and bad URLs fail closed
+    CHECK(is_domain_blacklisted("HTTPS://malicious.test/login") == 1);
+    CHECK(is_domain_blacklisted("hTTp://MALICIOUS.test/login") == 1);
+    CHECK(is_domain_blacklisted("https://user@malicious.test/") == 1);
+    cJSON *blocked_restore = cJSON_Parse("{\"links\":[{\"slug\":\"bl-restore\",\"url\":\"HTTPS://malicious.test/x\"}]}");
+    int bl_restored = 0, bl_skipped = 0;
+    CHECK(import_links_backup_json(blocked_restore, "https://c.micutu.com", &bl_restored, &bl_skipped) == 0);
+    CHECK(bl_restored == 0 && bl_skipped == 1);
+    cJSON_Delete(blocked_restore);
 
     char *blacklist_json = get_domain_blacklist_json();
     CHECK(blacklist_json != NULL);

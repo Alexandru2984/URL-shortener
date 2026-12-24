@@ -767,6 +767,10 @@ static int handle_admin_update_link(struct MHD_Connection *connection, const cha
         !is_safe_redirect_url(target_url->valuestring, g_base_url, MAX_URL_LEN)) {
         return send_error(connection, MHD_HTTP_BAD_REQUEST, "A valid public HTTP or HTTPS URL is required");
     }
+    if (is_domain_blacklisted(target_url->valuestring)) {
+        (void)record_audit_event("blacklist.rejected", "admin", slug, client_ip, "Blocked link update to blacklisted domain");
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, "Destination domain is blocked by security blacklist");
+    }
 
     const char *title = NULL;
     const char *tags = NULL;
